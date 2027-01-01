@@ -200,7 +200,7 @@ function parseJsonResponse(rawText) {
 }
 
 const REQUEST_TIMEOUT_MS = 60000;
-const MAX_MEMBERS_PER_BATCH = 3;
+const MAX_MEMBERS_PER_BATCH = 9;
 
 /**
  * Call Gemini generateContent using the automatic Free-Tier fallback model chain.
