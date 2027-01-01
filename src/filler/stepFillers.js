@@ -7,6 +7,7 @@ import {
   CASH_USAGE_DEFAULTS,
   MEMBER_DEFAULTS,
   PORTAL_TABS,
+  RELATION_OPTIONS,
   STEP5_ALLOWANCE_RULES,
   STEP7_PMT_DEFAULTS,
 } from '../schema/portalMap.js';
@@ -384,6 +385,23 @@ function fillStep8(vm, store) {
     MEMBER_DEFAULTS.genderFemalePatterns
   );
 
+  // Dynamically locate the portal's Relationship options list on vm
+  const relationItems =
+    vm.family_member_relations ||
+    vm.family_member_relationships ||
+    vm.relations ||
+    vm.relationships ||
+    vm.relationship_list ||
+    vm.member_relations ||
+    (() => {
+      for (const k of Object.keys(vm)) {
+        if (/relation/i.test(k) && Array.isArray(vm[k]) && vm[k].length > 0) {
+          return vm[k];
+        }
+      }
+      return [];
+    })();
+
   let membersFilled = 0;
 
   vm.familyMembers.forEach((row, idx) => {
@@ -422,6 +440,27 @@ function fillStep8(vm, store) {
       const gOpt = src.gender === 'Female' ? femaleGenderOpt : maleGenderOpt;
       if (gOpt) setIfUnlocked('gender_id', gOpt.id);
       if (religionOpt) setIfUnlocked('religion_id', religionOpt.id);
+
+      // Fill Relationship dropdown from the user's selected relation in "New Family"
+      if (src.relation && relationItems.length > 0) {
+        const relRule = RELATION_OPTIONS.find((r) => r.id === src.relation);
+        const relOpt = relRule
+          ? findOptionByPatterns(relationItems, relRule.patterns, relRule.excludePatterns || [])
+          : findOptionByPatterns(relationItems, [src.relation]);
+        if (relOpt) {
+          const relFieldKey =
+            'relation_id' in row
+              ? 'relation_id'
+              : 'relationship_id' in row
+              ? 'relationship_id'
+              : 'relation_with_applicant_id' in row
+              ? 'relation_with_applicant_id'
+              : 'family_relation_id' in row
+              ? 'family_relation_id'
+              : 'relation_id';
+          setIfUnlocked(relFieldKey, relOpt.id);
+        }
+      }
 
       if (src.dobIso) {
         setIfUnlocked('dob', src.dobIso);

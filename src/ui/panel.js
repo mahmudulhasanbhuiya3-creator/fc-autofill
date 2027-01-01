@@ -1,16 +1,22 @@
 /**
  * Docked Top Toolbar UI mounted inside an isolated Shadow DOM.
- * Simple 3-action workflow:
- *   1. Upload Cardholder (multi-file: NID Front + optional Back) -> auto-scans
- *   2. Upload Other Members (multi-file: all other family NIDs/BRNs) -> auto-scans in 1 call
- *   3. Click "Fill Step X" on every portal step
- *
- * Pushes document.body down cleanly so nothing overlaps the portal header or bottom Next buttons.
+ * Workflow:
+ *   1. Click "New Family" -> opens dropdown:
+ *      - Cardholder: 2 photo upload slots (Front + optional Back)
+ *      - "+ Add Member" (up to 8 other members, max 9 total):
+ *          each member has a Relation dropdown + 2 photo upload slots
+ *      - Click "Submit" -> sends all photos & relations to Gemini (1 call, auto fallback)
+ *   2. On every portal step, click "⚡ Fill Step X"
  */
 
-import { GEMINI_FALLBACK_MODELS, PORTAL_TABS } from '../schema/portalMap.js';
+import {
+  GEMINI_FALLBACK_MODELS,
+  MAX_TOTAL_MEMBERS,
+  PORTAL_TABS,
+  RELATION_OPTIONS,
+} from '../schema/portalMap.js';
 import { compressImageFile } from '../services/imageCompress.js';
-import { scanCardholderWithGemini, scanOtherMembersWithGemini } from '../services/geminiOcr.js';
+import { scanSubmittedFamilyWithGemini } from '../services/geminiOcr.js';
 import { calculateAge } from '../services/addressParser.js';
 import { familyStore } from '../state/familyStore.js';
 import { PANEL_CSS } from './styles.js';
@@ -21,6 +27,16 @@ function esc(str) {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+function createDraftSlot(isCardholder = false) {
+  return {
+    id: `d_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    isCardholder,
+    relation: isCardholder ? 'self' : '',
+    front: null, // compressed image object { dataUrl, base64, mimeType, kb }
+    back: null,
+  };
 }
 
 export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
@@ -43,12 +59,14 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
 
   const uiState = {
     collapsed: false,
-    drawer: null, // null | 'review' | 'settings'
-    busy: null, // null | 'cardholder' | 'members'
+    drawer: null, // null | 'new-family' | 'review' | 'settings'
+    submitting: false,
     status: null, // { type: 'info'|'success'|'warn'|'error', text: string }
     showApiKey: false,
-    lastModelUsed: null,
+    draft: [createDraftSlot(true)], // index 0 = Cardholder, 1..8 = other members
   };
+
+  let pendingPhotoPick = null; // { draftId, side: 'front'|'back' }
 
   function setStatus(type, text) {
     uiState.status = text ? { type, text } : null;
@@ -70,7 +88,7 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
   function ensureApiKeyOrPrompt() {
     if ((familyStore.settings.geminiApiKey || '').trim()) return true;
     uiState.drawer = 'settings';
-    setStatus('warn', 'Paste your free Gemini API key first, then upload photos.');
+    setStatus('warn', 'Paste your free Gemini API key in Settings (⚙) first.');
     setTimeout(() => {
       const keyInput = root.querySelector('[data-setting="geminiApiKey"]');
       if (keyInput) keyInput.focus();
@@ -78,126 +96,233 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
     return false;
   }
 
-  async function compressFiles(fileList) {
-    const files = Array.from(fileList || []);
-    const compressed = [];
-    for (const file of files) {
-      compressed.push(await compressImageFile(file));
+  async function handleDraftPhotoPicked(draftId, side, file) {
+    if (!file) return;
+    const slot = uiState.draft.find((d) => d.id === draftId);
+    if (!slot) return;
+    try {
+      const compressed = await compressImageFile(file);
+      slot[side] = compressed;
+      render();
+    } catch (err) {
+      setStatus('error', err.message || 'Could not process image.');
     }
-    return compressed;
   }
 
-  async function handleCardholderFiles(fileList) {
-    if (!fileList || fileList.length === 0) return;
+  async function handleSubmitNewFamily() {
     if (!ensureApiKeyOrPrompt()) return;
 
-    uiState.busy = 'cardholder';
-    uiState.drawer = null;
-    setStatus('info', `Compressing & scanning Cardholder (${fileList.length} photo${fileList.length > 1 ? 's' : ''})...`);
+    const cardholderSlot = uiState.draft[0];
+    if (!cardholderSlot || (!cardholderSlot.front && !cardholderSlot.back)) {
+      setStatus('warn', 'Please upload at least Photo 1 (Front) for the Cardholder.');
+      return;
+    }
+
+    // Validate added members
+    for (let i = 1; i < uiState.draft.length; i++) {
+      const m = uiState.draft[i];
+      if (!m.relation) {
+        setStatus('warn', `Please select a Relation for Member ${i + 1}.`);
+        return;
+      }
+      if (!m.front && !m.back) {
+        setStatus('warn', `Please upload at least 1 photo for Member ${i + 1} (or remove them).`);
+        return;
+      }
+    }
+
+    const entries = uiState.draft.map((slot, idx) => {
+      const relOpt = RELATION_OPTIONS.find((r) => r.id === slot.relation);
+      return {
+        index: idx,
+        isCardholder: idx === 0,
+        relation: idx === 0 ? 'self' : slot.relation,
+        relationLabel: idx === 0 ? 'Cardholder' : relOpt ? relOpt.label : slot.relation,
+        images: [slot.front, slot.back].filter(Boolean),
+      };
+    });
+
+    const totalPhotos = entries.reduce((sum, e) => sum + e.images.length, 0);
+    uiState.submitting = true;
+    setStatus(
+      'info',
+      `Submitting ${entries.length} member${entries.length > 1 ? 's' : ''} (${totalPhotos} photo${totalPhotos > 1 ? 's' : ''}) to Gemini AI...`
+    );
 
     try {
-      const images = await compressFiles(fileList);
-      const { member, modelUsed, missingBack } = await scanCardholderWithGemini({
+      const { members, modelUsed, missingCardholderBack } = await scanSubmittedFamilyWithGemini({
         apiKey: familyStore.settings.geminiApiKey,
-        images,
+        entries,
       });
 
-      familyStore.setCardholderFromScan(member);
-      uiState.lastModelUsed = modelUsed;
-      uiState.busy = null;
+      familyStore.applySubmittedFamily(members);
+      uiState.submitting = false;
+      uiState.drawer = null;
+      // Reset draft for next family
+      uiState.draft = [createDraftSlot(true)];
 
-      const displayName = member.nameEn || member.nameBn || 'Cardholder';
-      if (missingBack) {
+      const cardName = members[0]?.nameEn || members[0]?.nameBn || 'Cardholder';
+      if (missingCardholderBack) {
         setStatus(
           'warn',
-          `Cardholder scanned (${displayName}) via ${modelUsed}. NID back missing — Permanent Address left blank. Now upload Other Members or click Fill.`
+          `Ready to Fill! ${members.length} member(s) scanned (${cardName}) via ${modelUsed}. Cardholder NID back missing — Permanent Address left blank.`
         );
       } else {
         setStatus(
           'success',
-          `Cardholder scanned (${displayName}) via ${modelUsed}. Now upload Other Members or click Fill.`
+          `Ready to Fill! ${members.length} member(s) scanned (${cardName}) via ${modelUsed}. Click Fill on every step.`
         );
       }
     } catch (err) {
-      uiState.busy = null;
-      setStatus('error', err.message || 'Could not scan Cardholder photo(s).');
+      uiState.submitting = false;
+      setStatus('error', err.message || 'AI scan failed. Please try Submit again.');
     }
   }
 
-  async function handleOtherMemberFiles(fileList) {
-    if (!fileList || fileList.length === 0) return;
-    if (!ensureApiKeyOrPrompt()) return;
+  function renderDraftSlotCard(slot, idx) {
+    const isCard = idx === 0;
+    return `
+      <div class="fc-card" data-draft-id="${esc(slot.id)}">
+        <div class="fc-card-head">
+          <div class="fc-card-title">
+            <span>${isCard ? '1. Cardholder (Female)' : `${idx + 1}. Family Member`}</span>
+            <span class="fc-badge ${isCard ? 'fc-badge-primary' : 'fc-badge-muted'}">
+              ${isCard ? 'Self' : 'Relative'}
+            </span>
+          </div>
+          ${
+            isCard
+              ? ''
+              : `<button type="button" class="fc-btn fc-btn-danger-ghost" data-action="remove-draft" data-draft-id="${esc(slot.id)}" ${
+                  uiState.submitting ? 'disabled' : ''
+                }>Remove</button>`
+          }
+        </div>
 
-    uiState.busy = 'members';
-    uiState.drawer = null;
-    setStatus(
-      'info',
-      `Compressing & scanning ${fileList.length} member photo${fileList.length > 1 ? 's' : ''} in 1 batch call...`
-    );
+        ${
+          isCard
+            ? ''
+            : `
+          <div class="fc-field full">
+            <label class="fc-label">Relation with Cardholder</label>
+            <select class="fc-select" data-draft-relation="${esc(slot.id)}" ${uiState.submitting ? 'disabled' : ''}>
+              <option value="">-- Select Relation --</option>
+              ${RELATION_OPTIONS.map(
+                (r) => `<option value="${esc(r.id)}" ${slot.relation === r.id ? 'selected' : ''}>${esc(r.label)}</option>`
+              ).join('')}
+            </select>
+          </div>
+        `
+        }
 
-    try {
-      const images = await compressFiles(fileList);
-      const { members, modelUsed } = await scanOtherMembersWithGemini({
-        apiKey: familyStore.settings.geminiApiKey,
-        images,
-      });
+        <div class="fc-photo-grid">
+          <div class="fc-photo-slot ${slot.front ? 'has-img' : ''}" data-action="pick-draft-photo" data-draft-id="${esc(slot.id)}" data-side="front">
+            ${
+              slot.front
+                ? `
+              <button type="button" class="fc-photo-clear" data-action="clear-draft-photo" data-draft-id="${esc(slot.id)}" data-side="front" title="Remove">×</button>
+              <img class="fc-photo-thumb" src="${slot.front.dataUrl}" alt="Photo 1" />
+              <div class="fc-photo-label">Photo 1 (${slot.front.kb} KB)</div>
+            `
+                : `
+              <div class="fc-photo-label">${isCard ? 'NID Front' : 'Photo 1 (Front / BRN)'}</div>
+              <div class="fc-photo-sub">Tap to upload</div>
+            `
+            }
+          </div>
 
-      if (members.length === 0) {
-        uiState.busy = null;
-        setStatus('warn', 'No member details detected from those photos. Try clearer images.');
-        return;
-      }
-
-      familyStore.setOtherMembersFromBatch(members, { append: false });
-      uiState.lastModelUsed = modelUsed;
-      uiState.busy = null;
-
-      setStatus(
-        'success',
-        `Extracted ${members.length} other member${members.length > 1 ? 's' : ''} (Total: ${familyStore.members.length}) via ${modelUsed}. Click Fill on each step!`
-      );
-    } catch (err) {
-      uiState.busy = null;
-      setStatus('error', err.message || 'Could not scan family member photo(s).');
-    }
+          <div class="fc-photo-slot ${slot.back ? 'has-img' : ''}" data-action="pick-draft-photo" data-draft-id="${esc(slot.id)}" data-side="back">
+            ${
+              slot.back
+                ? `
+              <button type="button" class="fc-photo-clear" data-action="clear-draft-photo" data-draft-id="${esc(slot.id)}" data-side="back" title="Remove">×</button>
+              <img class="fc-photo-thumb" src="${slot.back.dataUrl}" alt="Photo 2" />
+              <div class="fc-photo-label">Photo 2 (${slot.back.kb} KB)</div>
+            `
+                : `
+              <div class="fc-photo-label">${isCard ? 'NID Back (Optional)' : 'Photo 2 (Back / Opt.)'}</div>
+              <div class="fc-photo-sub">Tap to upload</div>
+            `
+            }
+          </div>
+        </div>
+      </div>
+    `;
   }
 
-  function renderMemberCard(member, idx) {
+  function renderNewFamilyDrawer() {
+    const count = uiState.draft.length;
+    const canAddMore = count < MAX_TOTAL_MEMBERS;
+
+    return `
+      <div class="fc-drawer">
+        <div class="fc-drawer-inner">
+          <div class="fc-drawer-head">
+            <div class="fc-drawer-title">
+              <span>New Family Upload</span>
+              <span class="fc-pill">${count} / ${MAX_TOTAL_MEMBERS} Members</span>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="fc-btn fc-btn-outline" data-action="clear-draft" ${
+                uiState.submitting ? 'disabled' : ''
+              }>Clear</button>
+              <button type="button" class="fc-btn fc-btn-outline" data-action="close-drawer" ${
+                uiState.submitting ? 'disabled' : ''
+              }>Close</button>
+            </div>
+          </div>
+
+          <div class="fc-card-grid">
+            ${uiState.draft.map((slot, idx) => renderDraftSlotCard(slot, idx)).join('')}
+          </div>
+
+          <div class="fc-drawer-footer">
+            <button type="button" class="fc-btn fc-btn-primary" data-action="add-draft-member" ${
+              !canAddMore || uiState.submitting ? 'disabled' : ''
+            }>
+              ${canAddMore ? `+ Add Member (${count}/${MAX_TOTAL_MEMBERS})` : `Max ${MAX_TOTAL_MEMBERS} Members Reached`}
+            </button>
+
+            <button type="button" class="fc-btn fc-btn-emerald" data-action="submit-family" ${
+              uiState.submitting ? 'disabled' : ''
+            }>
+              ${uiState.submitting ? 'Submitting to AI...' : 'Submit All to AI'}
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderReviewMemberCard(member, idx) {
     const age = calculateAge(member.dob);
     const ageBadge = age !== null ? `${age}y${age < 18 ? ' · Child' : ''}` : '';
-    const missingAddr = member.isSelf && member.scanned && !member.permanentAddress;
+    const relOpt = RELATION_OPTIONS.find((r) => r.id === member.relation);
 
     return `
       <div class="fc-card" data-uid="${esc(member.uid)}">
         <div class="fc-card-head">
           <div class="fc-card-title">
-            <span>${member.isSelf ? '1. Cardholder (Self)' : `${idx + 1}. Member`}</span>
+            <span>${member.isSelf ? '1. Cardholder (Self)' : `${idx + 1}. ${relOpt ? relOpt.label : 'Member'}`}</span>
             <span class="fc-badge ${member.scanned ? 'fc-badge-success' : 'fc-badge-muted'}">
-              ${member.scanned ? 'Scanned' : 'Empty'}
+              ${member.scanned ? 'Ready' : 'Empty'}
             </span>
             ${ageBadge ? `<span class="fc-badge fc-badge-primary">${esc(ageBadge)}</span>` : ''}
-            ${missingAddr ? `<span class="fc-badge fc-badge-warn">No NID Back</span>` : ''}
           </div>
-          ${
-            member.isSelf
-              ? ''
-              : `<button type="button" class="fc-btn fc-btn-danger-ghost" data-action="remove-member" data-uid="${esc(member.uid)}">Remove</button>`
-          }
         </div>
 
         ${
           member.isSelf
             ? ''
             : `
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <div class="fc-seg">
-              <button type="button" class="${member.docType === 'NID' ? 'active' : ''}" data-action="set-field" data-uid="${esc(member.uid)}" data-field="docType" data-val="NID">NID</button>
-              <button type="button" class="${member.docType === 'BRN' ? 'active' : ''}" data-action="set-field" data-uid="${esc(member.uid)}" data-field="docType" data-val="BRN">Birth Cert</button>
-            </div>
-            <div class="fc-seg">
-              <button type="button" class="${member.gender === 'Male' ? 'active' : ''}" data-action="set-field" data-uid="${esc(member.uid)}" data-field="gender" data-val="Male">Male</button>
-              <button type="button" class="${member.gender === 'Female' ? 'active' : ''}" data-action="set-field" data-uid="${esc(member.uid)}" data-field="gender" data-val="Female">Female</button>
-            </div>
+          <div class="fc-field full">
+            <label class="fc-label">Relation</label>
+            <select class="fc-select" data-edit="relation" data-uid="${esc(member.uid)}">
+              <option value="">-- Select Relation --</option>
+              ${RELATION_OPTIONS.map(
+                (r) => `<option value="${esc(r.id)}" ${member.relation === r.id ? 'selected' : ''}>${esc(r.label)}</option>`
+              ).join('')}
+            </select>
           </div>
         `
         }
@@ -205,19 +330,19 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
         <div class="fc-fields">
           <div class="fc-field">
             <label class="fc-label">Name (Bangla)</label>
-            <input class="fc-input" data-edit="nameBn" data-uid="${esc(member.uid)}" value="${esc(member.nameBn)}" placeholder="বাংলা নাম" />
+            <input class="fc-input" data-edit="nameBn" data-uid="${esc(member.uid)}" value="${esc(member.nameBn)}" />
           </div>
           <div class="fc-field">
             <label class="fc-label">Name (English)</label>
-            <input class="fc-input" data-edit="nameEn" data-uid="${esc(member.uid)}" value="${esc(member.nameEn)}" placeholder="FULL NAME" />
+            <input class="fc-input" data-edit="nameEn" data-uid="${esc(member.uid)}" value="${esc(member.nameEn)}" />
           </div>
           <div class="fc-field">
             <label class="fc-label">${member.docType === 'BRN' ? 'BRN Number' : 'NID Number'}</label>
-            <input class="fc-input" data-edit="idNumber" data-uid="${esc(member.uid)}" value="${esc(member.idNumber)}" placeholder="NID / BRN" />
+            <input class="fc-input" data-edit="idNumber" data-uid="${esc(member.uid)}" value="${esc(member.idNumber)}" />
           </div>
           <div class="fc-field">
             <label class="fc-label">DOB (DD/MM/YYYY)</label>
-            <input class="fc-input" data-edit="dob" data-uid="${esc(member.uid)}" value="${esc(member.dob)}" placeholder="28/12/1992" />
+            <input class="fc-input" data-edit="dob" data-uid="${esc(member.uid)}" value="${esc(member.dob)}" />
           </div>
           <div class="fc-field">
             <label class="fc-label">Father (Bangla)</label>
@@ -246,11 +371,11 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
             </div>
             <div class="fc-field full">
               <label class="fc-label">Permanent Address (Before ডাকঘর)</label>
-              <input class="fc-input" data-edit="permanentAddress" data-uid="${esc(member.uid)}" value="${esc(member.permanentAddress)}" placeholder="Blank if NID back not uploaded" />
+              <input class="fc-input" data-edit="permanentAddress" data-uid="${esc(member.uid)}" value="${esc(member.permanentAddress)}" />
             </div>
             <div class="fc-field">
               <label class="fc-label">Permanent Post Code</label>
-              <input class="fc-input" data-edit="postCode" data-uid="${esc(member.uid)}" value="${esc(member.postCode)}" placeholder="1400" />
+              <input class="fc-input" data-edit="postCode" data-uid="${esc(member.uid)}" value="${esc(member.postCode)}" />
             </div>
           `
               : ''
@@ -269,7 +394,7 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
         <div class="fc-drawer-inner">
           <div class="fc-drawer-head">
             <div class="fc-drawer-title">
-              <span>Scanned Family Data</span>
+              <span>Ready Family Data</span>
               <div class="fc-stat-pills">
                 <span class="fc-pill">Total: ${stats.totalCount}</span>
                 <span class="fc-pill">M: ${stats.maleCount}</span>
@@ -277,19 +402,15 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
                 <span class="fc-pill">Kids: ${stats.childrenCount}</span>
               </div>
             </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              <button type="button" class="fc-btn fc-btn-outline" data-action="add-member">+ Add Blank</button>
-              <button type="button" class="fc-btn fc-btn-outline" data-action="reset-family">New Family</button>
-              <button type="button" class="fc-btn fc-btn-primary" data-action="close-drawer">Done</button>
-            </div>
+            <button type="button" class="fc-btn fc-btn-primary" data-action="close-drawer">Done</button>
           </div>
 
           <div class="fc-card-grid">
-            ${familyStore.members.map((m, idx) => renderMemberCard(m, idx)).join('')}
+            ${familyStore.members.map((m, idx) => renderReviewMemberCard(m, idx)).join('')}
           </div>
 
           <div class="fc-card">
-            <div class="fc-card-title">Direct Step Fill (Optional)</div>
+            <div class="fc-card-title">Direct Step Fill</div>
             <div class="fc-step-chips">
               ${orderedTabs
                 .map((tabKey) => {
@@ -333,7 +454,7 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
                   </button>
                 </div>
                 <span class="fc-help">
-                  Auto fallback order: ${esc(GEMINI_FALLBACK_MODELS.join(' → '))}. Saved locally in this browser only.
+                  Auto fallback: ${esc(GEMINI_FALLBACK_MODELS.join(' → '))}. Saved locally in this browser only.
                 </span>
               </div>
             </div>
@@ -364,7 +485,6 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
   function render() {
     const stats = familyStore.getStats();
     const cardholder = familyStore.getCardholder();
-    const otherCount = Math.max(0, familyStore.members.length - 1);
     const detectedTab = typeof getCurrentPortalTab === 'function' ? getCurrentPortalTab() : null;
     const detectedInfo = detectedTab !== null && PORTAL_TABS[detectedTab] ? PORTAL_TABS[detectedTab] : null;
 
@@ -385,21 +505,7 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
       ? detectedInfo.autoFillable
         ? `Fill Step ${detectedInfo.step}: ${detectedInfo.title}`
         : `Step ${detectedInfo.step}: Manual Photos`
-      : 'Fill Active Step';
-
-    const cardBtnText =
-      uiState.busy === 'cardholder'
-        ? 'Scanning Cardholder...'
-        : cardholder.scanned
-        ? `Cardholder ✓`
-        : 'Upload Cardholder';
-
-    const membersBtnText =
-      uiState.busy === 'members'
-        ? 'Scanning Members...'
-        : otherCount > 0
-        ? `Members (${otherCount}) ✓`
-        : 'Upload Members';
+      : 'Fill';
 
     root.innerHTML = `
       <div class="fc-dock" id="fc-dock">
@@ -410,37 +516,30 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
               <div class="fc-brand-title">FC AutoFill</div>
               <div class="fc-brand-sub">${
                 cardholder.scanned
-                  ? esc(cardholder.nameEn || cardholder.nameBn || 'Cardholder ready')
-                  : '1. Cardholder → 2. Members → Fill'
+                  ? `Ready: ${esc(cardholder.nameEn || cardholder.nameBn)} (${stats.totalCount})`
+                  : 'Click New Family to upload'
               }</div>
             </div>
           </div>
 
           <div class="fc-bar-actions">
-            <button type="button" class="fc-action-btn ${cardholder.scanned ? 'done' : ''}" data-action="upload-cardholder" ${
-              uiState.busy ? 'disabled' : ''
-            } title="Upload Cardholder NID Front (+ optional Back)">
-              <span class="fc-step-dot">1</span>
-              <span>${esc(cardBtnText)}</span>
-            </button>
-
-            <button type="button" class="fc-action-btn ${otherCount > 0 ? 'done' : ''}" data-action="upload-members" ${
-              uiState.busy ? 'disabled' : ''
-            } title="Upload all other family members' NID / Birth Certificate photos at once">
-              <span class="fc-step-dot">2</span>
-              <span>${esc(membersBtnText)}</span>
+            <button type="button" class="fc-action-btn ${uiState.drawer === 'new-family' ? 'active-drawer' : ''}" data-action="toggle-new-family" ${
+              uiState.submitting ? 'disabled' : ''
+            }>
+              <span>+ New Family</span>
+              <span>${uiState.drawer === 'new-family' ? '▲' : '▼'}</span>
             </button>
 
             <button type="button" class="fc-fill-btn" data-action="fill-current" ${
-              uiState.busy || (detectedInfo && !detectedInfo.autoFillable) ? 'disabled' : ''
+              uiState.submitting || (detectedInfo && !detectedInfo.autoFillable) ? 'disabled' : ''
             }>
               ⚡ ${esc(fillLabel)}
             </button>
           </div>
 
           <div class="fc-bar-right">
-            <button type="button" class="fc-icon-btn ${uiState.drawer === 'review' ? 'active' : ''}" data-action="toggle-review" title="Review / Edit Scanned Data">
-              Review (${stats.totalCount})
+            <button type="button" class="fc-icon-btn ${uiState.drawer === 'review' ? 'active' : ''}" data-action="toggle-review" title="Review Ready Data">
+              Data (${stats.totalCount})
             </button>
             <button type="button" class="fc-icon-btn ${uiState.drawer === 'settings' ? 'active' : ''}" data-action="toggle-settings" title="API Key & Settings">
               ⚙
@@ -462,11 +561,11 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
             : ''
         }
 
+        ${uiState.drawer === 'new-family' ? renderNewFamilyDrawer() : ''}
         ${uiState.drawer === 'review' ? renderReviewDrawer(detectedTab) : ''}
         ${uiState.drawer === 'settings' ? renderSettingsDrawer() : ''}
 
-        <input type="file" accept="image/*" multiple id="fc-input-cardholder" class="fc-hidden" />
-        <input type="file" accept="image/*" multiple id="fc-input-members" class="fc-hidden" />
+        <input type="file" accept="image/*" id="fc-draft-file" class="fc-hidden" />
       </div>
     `;
 
@@ -475,28 +574,32 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
   }
 
   function bindEvents() {
-    const cardInput = root.querySelector('#fc-input-cardholder');
-    const membersInput = root.querySelector('#fc-input-members');
-
-    if (cardInput) {
-      cardInput.addEventListener('change', (e) => {
-        const files = e.target.files;
+    const draftFileInput = root.querySelector('#fc-draft-file');
+    if (draftFileInput) {
+      draftFileInput.addEventListener('change', (e) => {
+        const file = e.target.files?.[0];
         e.target.value = '';
-        handleCardholderFiles(files);
-      });
-    }
-
-    if (membersInput) {
-      membersInput.addEventListener('change', (e) => {
-        const files = e.target.files;
-        e.target.value = '';
-        handleOtherMemberFiles(files);
+        if (file && pendingPhotoPick) {
+          const { draftId, side } = pendingPhotoPick;
+          pendingPhotoPick = null;
+          handleDraftPhotoPicked(draftId, side, file);
+        }
       });
     }
 
     root.querySelectorAll('[data-action]').forEach((el) => {
-      el.addEventListener('click', () => {
+      el.addEventListener('click', (e) => {
         const action = el.dataset.action;
+
+        if (action === 'clear-draft-photo') {
+          e.stopPropagation();
+          const slot = uiState.draft.find((d) => d.id === el.dataset.draftId);
+          if (slot) {
+            slot[el.dataset.side] = null;
+            render();
+          }
+          return;
+        }
 
         if (action === 'expand') {
           uiState.collapsed = false;
@@ -504,6 +607,9 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
         } else if (action === 'collapse') {
           uiState.collapsed = true;
           uiState.drawer = null;
+          render();
+        } else if (action === 'toggle-new-family') {
+          uiState.drawer = uiState.drawer === 'new-family' ? null : 'new-family';
           render();
         } else if (action === 'toggle-review') {
           uiState.drawer = uiState.drawer === 'review' ? null : 'review';
@@ -517,10 +623,26 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
         } else if (action === 'dismiss-status') {
           uiState.status = null;
           render();
-        } else if (action === 'upload-cardholder') {
-          if (ensureApiKeyOrPrompt() && cardInput) cardInput.click();
-        } else if (action === 'upload-members') {
-          if (ensureApiKeyOrPrompt() && membersInput) membersInput.click();
+        } else if (action === 'add-draft-member') {
+          if (uiState.draft.length < MAX_TOTAL_MEMBERS) {
+            uiState.draft.push(createDraftSlot(false));
+            render();
+          }
+        } else if (action === 'remove-draft') {
+          const idx = uiState.draft.findIndex((d) => d.id === el.dataset.draftId);
+          if (idx > 0) {
+            uiState.draft.splice(idx, 1);
+            render();
+          }
+        } else if (action === 'clear-draft') {
+          uiState.draft = [createDraftSlot(true)];
+          render();
+        } else if (action === 'pick-draft-photo') {
+          if (uiState.submitting) return;
+          pendingPhotoPick = { draftId: el.dataset.draftId, side: el.dataset.side };
+          if (draftFileInput) draftFileInput.click();
+        } else if (action === 'submit-family') {
+          handleSubmitNewFamily();
         } else if (action === 'fill-current') {
           const tab = typeof getCurrentPortalTab === 'function' ? getCurrentPortalTab() : null;
           if (typeof onFillStep === 'function') {
@@ -533,19 +655,17 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
             const msg = onFillStep(tab);
             if (msg) setStatus(msg.type || 'info', msg.text || String(msg));
           }
-        } else if (action === 'add-member') {
-          familyStore.addMember();
-        } else if (action === 'remove-member') {
-          familyStore.removeMember(el.dataset.uid);
-        } else if (action === 'reset-family') {
-          familyStore.resetFamily();
-          setStatus('info', 'Cleared previous family. Ready for a new family.');
-        } else if (action === 'set-field') {
-          familyStore.updateMember(el.dataset.uid, { [el.dataset.field]: el.dataset.val });
         } else if (action === 'toggle-key') {
           uiState.showApiKey = !uiState.showApiKey;
           render();
         }
+      });
+    });
+
+    root.querySelectorAll('[data-draft-relation]').forEach((sel) => {
+      sel.addEventListener('change', (e) => {
+        const slot = uiState.draft.find((d) => d.id === e.target.dataset.draftRelation);
+        if (slot) slot.relation = e.target.value;
       });
     });
 
@@ -567,7 +687,7 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
         const val = e.target.type === 'number' ? Number(e.target.value) || 0 : e.target.value.trim();
         familyStore.updateSettings({ [key]: val });
         if (key === 'geminiApiKey' && val) {
-          setStatus('success', 'API key saved locally. You can now upload Cardholder & Member photos.');
+          setStatus('success', 'API key saved locally. Click New Family to upload photos.');
         }
       });
     });

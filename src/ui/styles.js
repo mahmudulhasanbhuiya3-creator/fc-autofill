@@ -442,22 +442,120 @@ export const PANEL_CSS = `
   color: #475569;
 }
 
-.fc-input {
+.fc-input, .fc-select {
   width: 100%;
-  min-height: 34px;
+  min-height: 36px;
   padding: 6px 9px;
   border: 1px solid #cbd5e1;
   border-radius: 8px;
   background: #ffffff;
   color: #0f172a;
-  font-size: 12px;
+  font-size: 12.5px;
   font-family: inherit;
 }
 
-.fc-input:focus {
+.fc-input:focus, .fc-select:focus {
   outline: none;
   border-color: #1c3b68;
   box-shadow: 0 0 0 2px rgba(28, 59, 104, 0.14);
+}
+
+/* Two-Photo Upload Slots inside New Family Dropdown */
+.fc-photo-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.fc-photo-slot {
+  border: 1.5px dashed #cbd5e1;
+  border-radius: 10px;
+  padding: 8px;
+  background: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  text-align: center;
+  cursor: pointer;
+  min-height: 82px;
+  position: relative;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.fc-photo-slot:hover {
+  border-color: #1c3b68;
+  background: #f1f5f9;
+}
+
+.fc-photo-slot.has-img {
+  border-style: solid;
+  border-color: #10b981;
+  background: #f0fdf4;
+}
+
+.fc-photo-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: #334155;
+}
+
+.fc-photo-sub {
+  font-size: 10.5px;
+  color: #64748b;
+}
+
+.fc-photo-thumb {
+  width: 100%;
+  height: 58px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+}
+
+.fc-photo-clear {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: none;
+  background: rgba(15, 23, 42, 0.72);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.fc-drawer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px solid #e2e8f0;
+}
+
+.fc-btn-emerald {
+  background: #059669;
+  color: #ffffff;
+  border-color: #059669;
+}
+
+.fc-btn-emerald:hover:not(:disabled) {
+  background: #047857;
+}
+
+.fc-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .fc-input-wrap {

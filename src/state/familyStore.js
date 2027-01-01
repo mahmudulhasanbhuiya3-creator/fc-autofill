@@ -4,13 +4,14 @@
  * Indices 1+ are relatives (Member 2, 3, ...).
  */
 
-import { DEFAULT_SETTINGS, STORAGE_KEYS } from '../schema/portalMap.js';
+import { DEFAULT_SETTINGS, MAX_TOTAL_MEMBERS, STORAGE_KEYS } from '../schema/portalMap.js';
 import { calculateAge, normalizeDob } from '../services/addressParser.js';
 
 function createEmptyMember(isSelf = false) {
   return {
     uid: `m_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     isSelf,
+    relation: isSelf ? 'self' : '',
     docType: 'NID', // 'NID' | 'BRN'
     nameBn: '',
     nameEn: '',
@@ -134,10 +135,39 @@ class FamilyStore {
   }
 
   addMember() {
+    if (this.members.length >= MAX_TOTAL_MEMBERS) return null;
     const m = createEmptyMember(false);
     this.members.push(m);
     this.notify();
     return m;
+  }
+
+  /**
+   * Replace the entire family session from a submitted New Family batch.
+   * Index 0 is always Cardholder (Female); indices 1..8 are relatives with their relation.
+   */
+  applySubmittedFamily(memberList) {
+    const sliced = (memberList || []).slice(0, MAX_TOTAL_MEMBERS);
+    if (sliced.length === 0) return;
+
+    this.members = sliced.map((item, idx) => {
+      const isSelf = idx === 0;
+      const m = createEmptyMember(isSelf);
+      Object.assign(m, item, {
+        isSelf,
+        relation: isSelf ? 'self' : item.relation || '',
+        gender: isSelf ? 'Female' : item.gender === 'Female' ? 'Female' : 'Male',
+        scanned: true,
+      });
+      if (item.dob !== undefined) {
+        const norm = normalizeDob(item.dob);
+        m.dob = norm.ddmmyyyy;
+        m.dobIso = norm.yyyymmdd;
+      }
+      return m;
+    });
+    this.imageCache.clear();
+    this.notify();
   }
 
   removeMember(uid) {

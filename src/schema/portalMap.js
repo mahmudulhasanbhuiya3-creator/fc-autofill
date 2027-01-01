@@ -31,6 +31,61 @@ export const GEMINI_FALLBACK_MODELS = [
 
 export const GEMINI_MODELS = GEMINI_FALLBACK_MODELS.map((id) => ({ id, label: id }));
 
+export const MAX_TOTAL_MEMBERS = 9; // Cardholder (1) + up to 8 other members
+
+/**
+ * Family member relation options for "New Family" dropdown & Step 8 auto-fill.
+ * Bilingual (EN + BN) patterns with exclusions so "Son" never matches "Son-in-law", etc.
+ */
+export const RELATION_OPTIONS = [
+  { id: 'husband', label: 'Husband (স্বামী)', patterns: ['husband', 'স্বামী'] },
+  {
+    id: 'son',
+    label: 'Son (পুত্র/ছেলে)',
+    patterns: ['son', 'পুত্র', 'ছেলে'],
+    excludePatterns: ['son-in-law', 'son in law', 'grandson', 'grand son', 'জামাতা', 'জামাই', 'নাতি', 'নাতী', 'পুত্রবধূ'],
+  },
+  {
+    id: 'daughter',
+    label: 'Daughter (কন্যা/মেয়ে)',
+    patterns: ['daughter', 'কন্যা', 'মেয়ে', 'মেয়ে'],
+    excludePatterns: ['daughter-in-law', 'daughter in law', 'granddaughter', 'grand daughter', 'পুত্রবধূ', 'বৌমা', 'নাতনি', 'নাতনী'],
+  },
+  {
+    id: 'father',
+    label: 'Father (পিতা)',
+    patterns: ['father', 'পিতা', 'বাবা'],
+    excludePatterns: ['father-in-law', 'father in law', 'শ্বশুর'],
+  },
+  {
+    id: 'mother',
+    label: 'Mother (মাতা)',
+    patterns: ['mother', 'মাতা', 'মা'],
+    excludePatterns: ['mother-in-law', 'mother in law', 'শাশুড়ি', 'শাশুড়ী', 'শাশুড়ী', 'জামাতা', 'জামাই'],
+  },
+  { id: 'father_in_law', label: 'Father-in-law (শ্বশুর)', patterns: ['father-in-law', 'father in law', 'শ্বশুর'] },
+  { id: 'mother_in_law', label: 'Mother-in-law (শাশুড়ি)', patterns: ['mother-in-law', 'mother in law', 'শাশুড়ি', 'শাশুড়ী', 'শাশুড়ী'] },
+  {
+    id: 'brother',
+    label: 'Brother (ভাই)',
+    patterns: ['brother', 'ভাই'],
+    excludePatterns: ['brother-in-law', 'brother in law', 'দুলাভাই', 'দেবর', 'ভাসুর', 'শ্যালক'],
+  },
+  {
+    id: 'sister',
+    label: 'Sister (বোন)',
+    patterns: ['sister', 'বোন'],
+    excludePatterns: ['sister-in-law', 'sister in law', 'ননদ', 'শ্যালিকা', 'ভাবী', 'ভাবি'],
+  },
+  { id: 'brother_in_law', label: 'Brother-in-law (দেবর/ভাসুর/শ্যালক)', patterns: ['brother-in-law', 'brother in law', 'দেবর', 'ভাসুর', 'শ্যালক', 'দুলাভাই'] },
+  { id: 'sister_in_law', label: 'Sister-in-law (ননদ/জা/ভাবী)', patterns: ['sister-in-law', 'sister in law', 'ননদ', 'জা', 'শ্যালিকা', 'ভাবী', 'ভাবি'] },
+  { id: 'son_in_law', label: 'Son-in-law (জামাতা)', patterns: ['son-in-law', 'son in law', 'জামাতা', 'জামাই'] },
+  { id: 'daughter_in_law', label: 'Daughter-in-law (পুত্রবধূ)', patterns: ['daughter-in-law', 'daughter in law', 'পুত্রবধূ', 'বৌমা', 'ছেলের বউ'] },
+  { id: 'grandson', label: 'Grandson (নাতি)', patterns: ['grandson', 'grand son', 'নাতি', 'নাতী'] },
+  { id: 'granddaughter', label: 'Granddaughter (নাতনি)', patterns: ['granddaughter', 'grand daughter', 'নাতনি', 'নাতনী'] },
+  { id: 'other', label: 'Other (অন্যান্য)', patterns: ['other', 'অন্যান্য'] },
+];
+
 /**
  * Portal `activeTab` -> Step metadata (verified from data-family-card-tab)
  */

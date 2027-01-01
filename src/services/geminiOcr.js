@@ -87,6 +87,53 @@ const BATCH_MEMBERS_SCHEMA = {
   required: ['members'],
 };
 
+const SUBMITTED_FAMILY_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    members: {
+      type: 'ARRAY',
+      description: 'Extracted data for each labeled member in the exact same memberIndex order',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          memberIndex: {
+            type: 'INTEGER',
+            description: 'The exact 0-based memberIndex label provided before this person\'s image(s)',
+          },
+          ...MEMBER_SCHEMA.properties,
+        },
+        required: ['memberIndex', ...MEMBER_SCHEMA.required],
+      },
+    },
+  },
+  required: ['members'],
+};
+
+function buildSubmittedFamilyPrompt(entries) {
+  const summary = entries
+    .map((e) =>
+      e.isCardholder
+        ? `- memberIndex ${e.index}: Female Cardholder (Self) [${e.images.length} photo(s)]`
+        : `- memberIndex ${e.index}: Family Member (Relation: ${e.relationLabel || e.relation || 'Relative'}) [${e.images.length} photo(s)]`
+    )
+    .join('\n');
+
+  return [
+    'You are an expert OCR assistant for Bangladeshi National ID (NID) cards (Old laminated and Smart cards) and Bangladeshi Birth Registration Certificates (জন্ম নিবন্ধন সনদ / BRN).',
+    'The user has uploaded photos grouped by memberIndex below. Extract each member into the "members" array with their exact matching memberIndex.',
+    'Members provided:',
+    summary,
+    'Rules:',
+    '1. Return ONE entry in "members" for each memberIndex listed above, combining Front + Back photos of that same memberIndex into one object.',
+    '2. Convert all numbers (idNumber, dob, postCode) to English ASCII digits (0-9). Format dob as DD/MM/YYYY.',
+    '3. Write nameEn, fatherNameEn, and motherNameEn in UPPERCASE English. Transliterate Bengali parent names into standard Bangladeshi English UPPERCASE spelling (e.g., "মোঃ" -> "MD", "আক্তার" -> "AKTER", "বেগম" -> "BEGUM", "রহমান" -> "RAHMAN", "হোসেন" -> "HOSSAIN", "উদ্দিন" -> "UDDIN").',
+    '4. Set docType to "BRN" for Birth Registration Certificates (17-digit number) and "NID" for National ID cards.',
+    '5. memberIndex 0 is ALWAYS the Female Cardholder, so gender MUST be "Female". For other members, determine gender ("Male" or "Female") from the document, relation (e.g. Husband/Son/Father = Male, Daughter/Mother = Female), or Bangladeshi name.',
+    '6. Copy full Bengali address from NID back into permanentAddressRaw and extract 4-digit postCode. If an NID back is missing, return "" for permanentAddressRaw and postCode.',
+    '7. Never invent fake numbers or names. Return "" for any field not visible.',
+  ].join('\n');
+}
+
 function buildCardholderPrompt() {
   return [
     'You are an expert OCR assistant for Bangladeshi National ID (NID) cards (Old laminated and Smart cards) and Bangladeshi Birth Registration Certificates (জন্ম নিবন্ধন সনদ / BRN).',
@@ -228,6 +275,72 @@ async function callGeminiWithFallback({ apiKey, parts, responseSchema }) {
   throw new Error(
     `All Gemini models failed (${GEMINI_FALLBACK_MODELS.join(' -> ')}). Wait 15–30s and retry. Details: ${errors.join(' | ')}`
   );
+}
+
+/**
+ * Submit-All OCR: Sends Cardholder + all added family members' photos in ONE single Gemini call,
+ * tagged with each member's exact index & relation, using the automatic Free-Tier fallback chain.
+ */
+export async function scanSubmittedFamilyWithGemini({ apiKey, entries = [] }) {
+  const validEntries = entries
+    .map((entry, idx) => ({
+      index: idx,
+      isCardholder: idx === 0,
+      relation: idx === 0 ? 'self' : entry.relation || '',
+      relationLabel: entry.relationLabel || entry.relation || '',
+      images: (entry.images || []).filter((img) => img && img.base64),
+    }))
+    .filter((entry) => entry.images.length > 0);
+
+  if (validEntries.length === 0) {
+    throw new Error('Please upload at least 1 photo before clicking Submit.');
+  }
+
+  const parts = [{ text: buildSubmittedFamilyPrompt(validEntries) }];
+  for (const entry of validEntries) {
+    parts.push({
+      text: entry.isCardholder
+        ? `--- START MEMBER index=${entry.index} (CARDHOLDER, FEMALE) ---`
+        : `--- START MEMBER index=${entry.index} (RELATION: ${entry.relationLabel || 'Relative'}) ---`,
+    });
+    for (const img of entry.images) {
+      parts.push({
+        inlineData: {
+          mimeType: img.mimeType || 'image/jpeg',
+          data: img.base64,
+        },
+      });
+    }
+  }
+
+  const { parsed, modelUsed } = await callGeminiWithFallback({
+    apiKey,
+    parts,
+    responseSchema: SUBMITTED_FAMILY_SCHEMA,
+  });
+
+  const returnedList = Array.isArray(parsed?.members) ? parsed.members : [];
+  const byIndex = new Map();
+  returnedList.forEach((item, pos) => {
+    const idx = Number.isInteger(item?.memberIndex) ? item.memberIndex : pos;
+    byIndex.set(idx, item);
+  });
+
+  const members = validEntries.map((entry, pos) => {
+    const raw = byIndex.get(entry.index) || returnedList[pos] || {};
+    const norm = normalizeMemberResult(raw, entry.isCardholder);
+    return {
+      ...norm,
+      relation: entry.relation,
+    };
+  });
+
+  const cardholder = members[0];
+  return {
+    members,
+    modelUsed,
+    missingCardholderBack: Boolean(cardholder && !cardholder.permanentAddress && !cardholder.postCode),
+  };
 }
 
 /**
