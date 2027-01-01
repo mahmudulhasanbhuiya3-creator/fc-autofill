@@ -1,15 +1,16 @@
 /**
- * Tablet-first Floating Overlay UI mounted inside an isolated Shadow DOM.
- * Features:
- * - Draggable & minimizable pill/panel (Pointer Events for Android touch + mouse)
- * - 3 Tabs: Scan Family, Fill Step, Settings
- * - Camera + Gallery capture per member (Front & Back NID or single BRN)
- * - Inline editable review cards + live household stats
+ * Docked Top Toolbar UI mounted inside an isolated Shadow DOM.
+ * Simple 3-action workflow:
+ *   1. Upload Cardholder (multi-file: NID Front + optional Back) -> auto-scans
+ *   2. Upload Other Members (multi-file: all other family NIDs/BRNs) -> auto-scans in 1 call
+ *   3. Click "Fill Step X" on every portal step
+ *
+ * Pushes document.body down cleanly so nothing overlaps the portal header or bottom Next buttons.
  */
 
-import { GEMINI_MODELS, PORTAL_TABS } from '../schema/portalMap.js';
+import { GEMINI_FALLBACK_MODELS, PORTAL_TABS } from '../schema/portalMap.js';
 import { compressImageFile } from '../services/imageCompress.js';
-import { scanDocumentWithGemini } from '../services/geminiOcr.js';
+import { scanCardholderWithGemini, scanOtherMembersWithGemini } from '../services/geminiOcr.js';
 import { calculateAge } from '../services/addressParser.js';
 import { familyStore } from '../state/familyStore.js';
 import { PANEL_CSS } from './styles.js';
@@ -38,144 +39,157 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
   shadow.appendChild(root);
   document.body.appendChild(host);
 
+  const originalBodyPaddingTop = document.body.style.paddingTop || '';
+
   const uiState = {
-    minimized: false,
-    activeTab: 'scan', // 'scan' | 'fill' | 'settings'
-    scanningUid: null,
-    expandedCards: new Set([familyStore.getCardholder().uid]),
-    toast: null, // { type: 'info'|'success'|'error', text: string }
+    collapsed: false,
+    drawer: null, // null | 'review' | 'settings'
+    busy: null, // null | 'cardholder' | 'members'
+    status: null, // { type: 'info'|'success'|'warn'|'error', text: string }
     showApiKey: false,
+    lastModelUsed: null,
   };
 
-  function setToast(type, text) {
-    uiState.toast = { type, text };
+  function setStatus(type, text) {
+    uiState.status = text ? { type, text } : null;
     render();
   }
 
-  function makeDraggable(handleEl, targetEl) {
-    let startX = 0;
-    let startY = 0;
-    let startLeft = 0;
-    let startTop = 0;
-    let moved = false;
-
-    handleEl.addEventListener('pointerdown', (e) => {
-      if (e.target.closest('button')) return;
-      handleEl.setPointerCapture(e.pointerId);
-      const rect = targetEl.getBoundingClientRect();
-      startX = e.clientX;
-      startY = e.clientY;
-      startLeft = rect.left;
-      startTop = rect.top;
-      moved = false;
-    });
-
-    handleEl.addEventListener('pointermove', (e) => {
-      if (!handleEl.hasPointerCapture(e.pointerId)) return;
-      const dx = e.clientX - startX;
-      const dy = e.clientY - startY;
-      if (Math.abs(dx) > 4 || Math.abs(dy) > 4) moved = true;
-      if (!moved) return;
-
-      const maxLeft = window.innerWidth - targetEl.offsetWidth - 8;
-      const maxTop = window.innerHeight - 48;
-      const nextLeft = Math.max(8, Math.min(maxLeft, startLeft + dx));
-      const nextTop = Math.max(8, Math.min(maxTop, startTop + dy));
-
-      targetEl.style.left = `${nextLeft}px`;
-      targetEl.style.top = `${nextTop}px`;
-      targetEl.style.right = 'auto';
-      targetEl.style.bottom = 'auto';
-    });
-
-    handleEl.addEventListener('pointerup', (e) => {
-      if (handleEl.hasPointerCapture(e.pointerId)) {
-        handleEl.releasePointerCapture(e.pointerId);
-      }
-    });
-  }
-
-  async function handleImagePick(uid, side, file) {
-    if (!file) return;
-    try {
-      const compressed = await compressImageFile(file);
-      familyStore.setMemberImage(uid, side, compressed);
-      setToast('info', `Loaded ${side} photo (${compressed.kb} KB). Ready to scan.`);
-    } catch (err) {
-      setToast('error', err.message || 'Could not process image.');
-    }
-  }
-
-  async function handleScanMember(uid) {
-    const member = familyStore.members.find((m) => m.uid === uid);
-    if (!member) return;
-    const imgs = familyStore.getMemberImages(uid);
-    const list = [imgs.front, imgs.back].filter(Boolean);
-
-    if (list.length === 0) {
-      setToast('error', 'Capture or upload at least one photo (Front or Back) first.');
+  function syncBodyOffset() {
+    if (uiState.collapsed) {
+      document.body.style.paddingTop = originalBodyPaddingTop;
       return;
     }
+    const bar = root.querySelector('#fc-bar');
+    if (bar) {
+      const h = Math.ceil(bar.getBoundingClientRect().height);
+      document.body.style.paddingTop = `${h}px`;
+    }
+  }
 
-    uiState.scanningUid = uid;
-    uiState.toast = { type: 'info', text: 'Scanning with Gemini Free Tier...' };
-    render();
+  function ensureApiKeyOrPrompt() {
+    if ((familyStore.settings.geminiApiKey || '').trim()) return true;
+    uiState.drawer = 'settings';
+    setStatus('warn', 'Paste your free Gemini API key first, then upload photos.');
+    setTimeout(() => {
+      const keyInput = root.querySelector('[data-setting="geminiApiKey"]');
+      if (keyInput) keyInput.focus();
+    }, 30);
+    return false;
+  }
+
+  async function compressFiles(fileList) {
+    const files = Array.from(fileList || []);
+    const compressed = [];
+    for (const file of files) {
+      compressed.push(await compressImageFile(file));
+    }
+    return compressed;
+  }
+
+  async function handleCardholderFiles(fileList) {
+    if (!fileList || fileList.length === 0) return;
+    if (!ensureApiKeyOrPrompt()) return;
+
+    uiState.busy = 'cardholder';
+    uiState.drawer = null;
+    setStatus('info', `Compressing & scanning Cardholder (${fileList.length} photo${fileList.length > 1 ? 's' : ''})...`);
 
     try {
-      const result = await scanDocumentWithGemini({
+      const images = await compressFiles(fileList);
+      const { member, modelUsed, missingBack } = await scanCardholderWithGemini({
         apiKey: familyStore.settings.geminiApiKey,
-        model: familyStore.settings.geminiModel,
-        images: list,
-        isCardholder: member.isSelf,
+        images,
       });
 
-      familyStore.updateMember(uid, {
-        ...result,
-        scanned: true,
-      });
-      uiState.expandedCards.add(uid);
-      uiState.scanningUid = null;
-      setToast('success', `Scanned ${result.nameEn || result.nameBn || 'document'} (${result.docType}). Review & edit if needed.`);
+      familyStore.setCardholderFromScan(member);
+      uiState.lastModelUsed = modelUsed;
+      uiState.busy = null;
+
+      const displayName = member.nameEn || member.nameBn || 'Cardholder';
+      if (missingBack) {
+        setStatus(
+          'warn',
+          `Cardholder scanned (${displayName}) via ${modelUsed}. NID back missing — Permanent Address left blank. Now upload Other Members or click Fill.`
+        );
+      } else {
+        setStatus(
+          'success',
+          `Cardholder scanned (${displayName}) via ${modelUsed}. Now upload Other Members or click Fill.`
+        );
+      }
     } catch (err) {
-      uiState.scanningUid = null;
-      setToast('error', err.message || 'Gemini OCR failed.');
+      uiState.busy = null;
+      setStatus('error', err.message || 'Could not scan Cardholder photo(s).');
+    }
+  }
+
+  async function handleOtherMemberFiles(fileList) {
+    if (!fileList || fileList.length === 0) return;
+    if (!ensureApiKeyOrPrompt()) return;
+
+    uiState.busy = 'members';
+    uiState.drawer = null;
+    setStatus(
+      'info',
+      `Compressing & scanning ${fileList.length} member photo${fileList.length > 1 ? 's' : ''} in 1 batch call...`
+    );
+
+    try {
+      const images = await compressFiles(fileList);
+      const { members, modelUsed } = await scanOtherMembersWithGemini({
+        apiKey: familyStore.settings.geminiApiKey,
+        images,
+      });
+
+      if (members.length === 0) {
+        uiState.busy = null;
+        setStatus('warn', 'No member details detected from those photos. Try clearer images.');
+        return;
+      }
+
+      familyStore.setOtherMembersFromBatch(members, { append: false });
+      uiState.lastModelUsed = modelUsed;
+      uiState.busy = null;
+
+      setStatus(
+        'success',
+        `Extracted ${members.length} other member${members.length > 1 ? 's' : ''} (Total: ${familyStore.members.length}) via ${modelUsed}. Click Fill on each step!`
+      );
+    } catch (err) {
+      uiState.busy = null;
+      setStatus('error', err.message || 'Could not scan family member photo(s).');
     }
   }
 
   function renderMemberCard(member, idx) {
-    const imgs = familyStore.getMemberImages(member.uid);
-    const isScanning = uiState.scanningUid === member.uid;
-    const isExpanded = uiState.expandedCards.has(member.uid) || member.scanned;
     const age = calculateAge(member.dob);
     const ageBadge = age !== null ? `${age}y${age < 18 ? ' · Child' : ''}` : '';
+    const missingAddr = member.isSelf && member.scanned && !member.permanentAddress;
 
     return `
       <div class="fc-card" data-uid="${esc(member.uid)}">
         <div class="fc-card-head">
           <div class="fc-card-title">
-            <span>${member.isSelf ? 'Member 1 (Cardholder)' : `Member ${idx + 1}`}</span>
-            <span class="fc-badge ${member.scanned ? 'fc-badge-success' : 'fc-badge-primary'}">
-              ${member.scanned ? 'Scanned' : member.isSelf ? 'Female' : member.gender}
+            <span>${member.isSelf ? '1. Cardholder (Self)' : `${idx + 1}. Member`}</span>
+            <span class="fc-badge ${member.scanned ? 'fc-badge-success' : 'fc-badge-muted'}">
+              ${member.scanned ? 'Scanned' : 'Empty'}
             </span>
-            ${ageBadge ? `<span class="fc-badge fc-badge-muted">${esc(ageBadge)}</span>` : ''}
+            ${ageBadge ? `<span class="fc-badge fc-badge-primary">${esc(ageBadge)}</span>` : ''}
+            ${missingAddr ? `<span class="fc-badge fc-badge-warn">No NID Back</span>` : ''}
           </div>
-          <div style="display:flex;gap:4px;align-items:center;">
-            <button type="button" class="fc-btn fc-btn-outline fc-btn-sm" style="width:auto;" data-action="toggle-edit" data-uid="${esc(member.uid)}">
-              ${isExpanded ? 'Hide' : 'Edit'}
-            </button>
-            ${
-              member.isSelf
-                ? ''
-                : `<button type="button" class="fc-btn fc-btn-danger-ghost" data-action="remove-member" data-uid="${esc(member.uid)}">Remove</button>`
-            }
-          </div>
+          ${
+            member.isSelf
+              ? ''
+              : `<button type="button" class="fc-btn fc-btn-danger-ghost" data-action="remove-member" data-uid="${esc(member.uid)}">Remove</button>`
+          }
         </div>
 
         ${
           member.isSelf
             ? ''
             : `
-          <div class="fc-seg-row">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
             <div class="fc-seg">
               <button type="button" class="${member.docType === 'NID' ? 'active' : ''}" data-action="set-field" data-uid="${esc(member.uid)}" data-field="docType" data-val="NID">NID</button>
               <button type="button" class="${member.docType === 'BRN' ? 'active' : ''}" data-action="set-field" data-uid="${esc(member.uid)}" data-field="docType" data-val="BRN">Birth Cert</button>
@@ -188,366 +202,353 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
         `
         }
 
-        <div class="fc-capture-grid">
-          <div class="fc-slot ${imgs.front ? 'has-img' : ''}">
-            <div class="fc-slot-label">${member.docType === 'BRN' ? 'Birth Cert' : 'NID Front'} ${imgs.front ? `(${imgs.front.kb}KB)` : ''}</div>
-            ${imgs.front ? `<img class="fc-thumb" src="${imgs.front.dataUrl}" alt="Front" />` : ''}
-            <div class="fc-slot-btns">
-              <button type="button" class="fc-slot-btn" data-action="pick-img" data-uid="${esc(member.uid)}" data-side="front" data-mode="camera">Cam</button>
-              <button type="button" class="fc-slot-btn" data-action="pick-img" data-uid="${esc(member.uid)}" data-side="front" data-mode="gallery">Gallery</button>
-            </div>
+        <div class="fc-fields">
+          <div class="fc-field">
+            <label class="fc-label">Name (Bangla)</label>
+            <input class="fc-input" data-edit="nameBn" data-uid="${esc(member.uid)}" value="${esc(member.nameBn)}" placeholder="বাংলা নাম" />
           </div>
-
-          <div class="fc-slot ${imgs.back ? 'has-img' : ''}">
-            <div class="fc-slot-label">${member.docType === 'BRN' ? 'Extra (Opt.)' : 'NID Back'} ${imgs.back ? `(${imgs.back.kb}KB)` : ''}</div>
-            ${imgs.back ? `<img class="fc-thumb" src="${imgs.back.dataUrl}" alt="Back" />` : ''}
-            <div class="fc-slot-btns">
-              <button type="button" class="fc-slot-btn" data-action="pick-img" data-uid="${esc(member.uid)}" data-side="back" data-mode="camera">Cam</button>
-              <button type="button" class="fc-slot-btn" data-action="pick-img" data-uid="${esc(member.uid)}" data-side="back" data-mode="gallery">Gallery</button>
-            </div>
+          <div class="fc-field">
+            <label class="fc-label">Name (English)</label>
+            <input class="fc-input" data-edit="nameEn" data-uid="${esc(member.uid)}" value="${esc(member.nameEn)}" placeholder="FULL NAME" />
           </div>
+          <div class="fc-field">
+            <label class="fc-label">${member.docType === 'BRN' ? 'BRN Number' : 'NID Number'}</label>
+            <input class="fc-input" data-edit="idNumber" data-uid="${esc(member.uid)}" value="${esc(member.idNumber)}" placeholder="NID / BRN" />
+          </div>
+          <div class="fc-field">
+            <label class="fc-label">DOB (DD/MM/YYYY)</label>
+            <input class="fc-input" data-edit="dob" data-uid="${esc(member.uid)}" value="${esc(member.dob)}" placeholder="28/12/1992" />
+          </div>
+          <div class="fc-field">
+            <label class="fc-label">Father (Bangla)</label>
+            <input class="fc-input" data-edit="fatherNameBn" data-uid="${esc(member.uid)}" value="${esc(member.fatherNameBn)}" />
+          </div>
+          ${
+            member.isSelf
+              ? `
+            <div class="fc-field">
+              <label class="fc-label">Father (English)</label>
+              <input class="fc-input" data-edit="fatherNameEn" data-uid="${esc(member.uid)}" value="${esc(member.fatherNameEn)}" />
+            </div>
+          `
+              : ''
+          }
+          <div class="fc-field">
+            <label class="fc-label">Mother (Bangla)</label>
+            <input class="fc-input" data-edit="motherNameBn" data-uid="${esc(member.uid)}" value="${esc(member.motherNameBn)}" />
+          </div>
+          ${
+            member.isSelf
+              ? `
+            <div class="fc-field">
+              <label class="fc-label">Mother (English)</label>
+              <input class="fc-input" data-edit="motherNameEn" data-uid="${esc(member.uid)}" value="${esc(member.motherNameEn)}" />
+            </div>
+            <div class="fc-field full">
+              <label class="fc-label">Permanent Address (Before ডাকঘর)</label>
+              <input class="fc-input" data-edit="permanentAddress" data-uid="${esc(member.uid)}" value="${esc(member.permanentAddress)}" placeholder="Blank if NID back not uploaded" />
+            </div>
+            <div class="fc-field">
+              <label class="fc-label">Permanent Post Code</label>
+              <input class="fc-input" data-edit="postCode" data-uid="${esc(member.uid)}" value="${esc(member.postCode)}" placeholder="1400" />
+            </div>
+          `
+              : ''
+          }
         </div>
-
-        <button type="button" class="fc-btn fc-btn-emerald" data-action="scan-member" data-uid="${esc(member.uid)}" ${isScanning ? 'disabled' : ''}>
-          ${isScanning ? 'Scanning with Gemini...' : 'Scan Document (Free Tier)'}
-        </button>
-
-        ${
-          isExpanded
-            ? `
-          <div class="fc-fields">
-            <div class="fc-field">
-              <label class="fc-label">Name (Bangla)</label>
-              <input class="fc-input" data-edit="nameBn" data-uid="${esc(member.uid)}" value="${esc(member.nameBn)}" placeholder="বাংলা নাম" />
-            </div>
-            <div class="fc-field">
-              <label class="fc-label">Name (English)</label>
-              <input class="fc-input" data-edit="nameEn" data-uid="${esc(member.uid)}" value="${esc(member.nameEn)}" placeholder="FULL NAME" />
-            </div>
-            <div class="fc-field">
-              <label class="fc-label">${member.docType === 'BRN' ? 'BRN Number' : 'NID Number'}</label>
-              <input class="fc-input" data-edit="idNumber" data-uid="${esc(member.uid)}" value="${esc(member.idNumber)}" placeholder="5050360428" />
-            </div>
-            <div class="fc-field">
-              <label class="fc-label">DOB (DD/MM/YYYY)</label>
-              <input class="fc-input" data-edit="dob" data-uid="${esc(member.uid)}" value="${esc(member.dob)}" placeholder="28/12/1992" />
-            </div>
-            <div class="fc-field">
-              <label class="fc-label">Father (Bangla)</label>
-              <input class="fc-input" data-edit="fatherNameBn" data-uid="${esc(member.uid)}" value="${esc(member.fatherNameBn)}" placeholder="পিতার নাম" />
-            </div>
-            ${
-              member.isSelf
-                ? `
-              <div class="fc-field">
-                <label class="fc-label">Father (English)</label>
-                <input class="fc-input" data-edit="fatherNameEn" data-uid="${esc(member.uid)}" value="${esc(member.fatherNameEn)}" placeholder="MD BABUL RAHMAN" />
-              </div>
-            `
-                : ''
-            }
-            <div class="fc-field">
-              <label class="fc-label">Mother (Bangla)</label>
-              <input class="fc-input" data-edit="motherNameBn" data-uid="${esc(member.uid)}" value="${esc(member.motherNameBn)}" placeholder="মাতার নাম" />
-            </div>
-            ${
-              member.isSelf
-                ? `
-              <div class="fc-field">
-                <label class="fc-label">Mother (English)</label>
-                <input class="fc-input" data-edit="motherNameEn" data-uid="${esc(member.uid)}" value="${esc(member.motherNameEn)}" placeholder="NILUFA AKTER" />
-              </div>
-              <div class="fc-field full">
-                <label class="fc-label">Permanent Address (Before ডাকঘর)</label>
-                <input class="fc-input" data-edit="permanentAddress" data-uid="${esc(member.uid)}" value="${esc(member.permanentAddress)}" placeholder="বাসা/গ্রাম/রাস্তা" />
-              </div>
-              <div class="fc-field">
-                <label class="fc-label">Permanent Post Code</label>
-                <input class="fc-input" data-edit="postCode" data-uid="${esc(member.uid)}" value="${esc(member.postCode)}" placeholder="1400" />
-              </div>
-            `
-                : ''
-            }
-          </div>
-        `
-            : ''
-        }
       </div>
     `;
   }
 
-  function renderScanTab() {
-    return `
-      ${familyStore.members.map((m, idx) => renderMemberCard(m, idx)).join('')}
-      <div class="fc-row-actions">
-        <button type="button" class="fc-btn fc-btn-primary" data-action="add-member">+ Add Member</button>
-        <button type="button" class="fc-btn fc-btn-outline" data-action="reset-family" style="width:auto;white-space:nowrap;">New Family</button>
-      </div>
-    `;
-  }
-
-  function renderFillTab() {
-    const detectedTab = typeof getCurrentPortalTab === 'function' ? getCurrentPortalTab() : null;
-    const detectedInfo = detectedTab !== null && PORTAL_TABS[detectedTab] ? PORTAL_TABS[detectedTab] : null;
-
+  function renderReviewDrawer(detectedTab) {
+    const stats = familyStore.getStats();
     const orderedTabs = [0, 1, 9, 2, 3, 4, 5, 6, 10];
 
     return `
-      <div class="fc-step-banner">
-        <div style="display:flex;justify-content:space-between;align-items:center;">
-          <span style="font-size:11px;font-weight:700;color:#065f46;text-transform:uppercase;">Active Portal Step</span>
-          <span class="fc-badge fc-badge-success">${detectedInfo ? `Step ${detectedInfo.step}` : 'Not Detected'}</span>
-        </div>
-        <div style="font-size:13.5px;font-weight:700;color:#0f172a;">
-          ${detectedInfo ? `${detectedInfo.title} (${detectedInfo.titleBn})` : 'Open a Family Card form step on fc.bhata.gov.bd'}
-        </div>
-        <button type="button" class="fc-btn fc-btn-emerald" data-action="fill-current" ${
-          detectedInfo && !detectedInfo.autoFillable ? 'disabled' : ''
-        }>
-          ${
-            detectedInfo
-              ? detectedInfo.autoFillable
-                ? `Auto-Fill Step ${detectedInfo.step}: ${detectedInfo.title}`
-                : 'Step 3 is Manual Photos'
-              : 'Auto-Fill Active Step'
-          }
-        </button>
-      </div>
+      <div class="fc-drawer">
+        <div class="fc-drawer-inner">
+          <div class="fc-drawer-head">
+            <div class="fc-drawer-title">
+              <span>Scanned Family Data</span>
+              <div class="fc-stat-pills">
+                <span class="fc-pill">Total: ${stats.totalCount}</span>
+                <span class="fc-pill">M: ${stats.maleCount}</span>
+                <span class="fc-pill">F: ${stats.femaleCount}</span>
+                <span class="fc-pill">Kids: ${stats.childrenCount}</span>
+              </div>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="fc-btn fc-btn-outline" data-action="add-member">+ Add Blank</button>
+              <button type="button" class="fc-btn fc-btn-outline" data-action="reset-family">New Family</button>
+              <button type="button" class="fc-btn fc-btn-primary" data-action="close-drawer">Done</button>
+            </div>
+          </div>
 
-      <div class="fc-card">
-        <div class="fc-card-title">All Wizard Steps (Direct Trigger)</div>
-        <div class="fc-step-grid">
-          ${orderedTabs
-            .map((tabKey) => {
-              const info = PORTAL_TABS[tabKey];
-              const isCurrent = detectedTab === tabKey;
-              return `
-                <button type="button" class="fc-step-btn ${isCurrent ? 'current' : ''}" data-action="fill-step" data-tab="${tabKey}" ${
-                !info.autoFillable ? 'disabled' : ''
-              }>
-                  <span class="fc-step-num">Step ${info.step}${!info.autoFillable ? ' · Manual' : ''}</span>
-                  <span class="fc-step-name">${esc(info.title)}</span>
-                </button>
-              `;
-            })
-            .join('')}
+          <div class="fc-card-grid">
+            ${familyStore.members.map((m, idx) => renderMemberCard(m, idx)).join('')}
+          </div>
+
+          <div class="fc-card">
+            <div class="fc-card-title">Direct Step Fill (Optional)</div>
+            <div class="fc-step-chips">
+              ${orderedTabs
+                .map((tabKey) => {
+                  const info = PORTAL_TABS[tabKey];
+                  const isCurrent = detectedTab === tabKey;
+                  return `
+                    <button type="button" class="fc-step-chip ${isCurrent ? 'current' : ''}" data-action="fill-step" data-tab="${tabKey}" ${
+                    !info.autoFillable ? 'disabled' : ''
+                  }>
+                      Step ${info.step}: ${esc(info.title)}
+                    </button>
+                  `;
+                })
+                .join('')}
+            </div>
+          </div>
         </div>
       </div>
     `;
   }
 
-  function renderSettingsTab() {
+  function renderSettingsDrawer() {
     const s = familyStore.settings;
     return `
-      <div class="fc-card">
-        <div class="fc-card-title">Gemini Free Tier OCR</div>
-        <div class="fc-field full">
-          <label class="fc-label">Gemini API Key (saved locally on this tablet)</label>
-          <div class="fc-input-wrap">
-            <input class="fc-input" type="${uiState.showApiKey ? 'text' : 'password'}" data-setting="geminiApiKey" value="${esc(s.geminiApiKey)}" placeholder="AIza..." />
-            <button type="button" class="fc-btn fc-btn-outline fc-btn-sm" style="width:auto;" data-action="toggle-key">
-              ${uiState.showApiKey ? 'Hide' : 'Show'}
-            </button>
+      <div class="fc-drawer">
+        <div class="fc-drawer-inner">
+          <div class="fc-drawer-head">
+            <div class="fc-drawer-title">Settings</div>
+            <button type="button" class="fc-btn fc-btn-primary" data-action="close-drawer">Done</button>
           </div>
-          <span class="fc-help">Get a free key at aistudio.google.com/apikey. Stored only in this browser.</span>
-        </div>
 
-        <div class="fc-field full">
-          <label class="fc-label">Gemini Model</label>
-          <select class="fc-select" data-setting="geminiModel">
-            ${GEMINI_MODELS.map(
-              (m) => `<option value="${esc(m.id)}" ${s.geminiModel === m.id ? 'selected' : ''}>${esc(m.label)}</option>`
-            ).join('')}
-          </select>
-        </div>
-      </div>
+          <div class="fc-card-grid">
+            <div class="fc-card">
+              <div class="fc-card-title">Gemini API Key (Free Tier)</div>
+              <div class="fc-field full">
+                <label class="fc-label">One API key — automatic model fallback enabled</label>
+                <div class="fc-input-wrap">
+                  <input class="fc-input" type="${uiState.showApiKey ? 'text' : 'password'}" data-setting="geminiApiKey" value="${esc(s.geminiApiKey)}" placeholder="AIza..." />
+                  <button type="button" class="fc-btn fc-btn-outline" data-action="toggle-key">
+                    ${uiState.showApiKey ? 'Hide' : 'Show'}
+                  </button>
+                </div>
+                <span class="fc-help">
+                  Auto fallback order: ${esc(GEMINI_FALLBACK_MODELS.join(' → '))}. Saved locally in this browser only.
+                </span>
+              </div>
+            </div>
 
-      <div class="fc-card">
-        <div class="fc-card-title">Portal Defaults</div>
-        <div class="fc-fields" style="border-top:none;padding-top:0;">
-          <div class="fc-field">
-            <label class="fc-label">Present Post Code</label>
-            <input class="fc-input" data-setting="presentPostCode" value="${esc(s.presentPostCode)}" />
-          </div>
-          <div class="fc-field">
-            <label class="fc-label">Cash Usage (Food BDT)</label>
-            <input class="fc-input" type="number" data-setting="cashUsageFoodAmount" value="${esc(s.cashUsageFoodAmount)}" />
-          </div>
-          <div class="fc-field full">
-            <label class="fc-label">Default Bank Branch</label>
-            <input class="fc-input" data-setting="bankBranch" value="${esc(s.bankBranch)}" />
+            <div class="fc-card">
+              <div class="fc-card-title">Portal Defaults</div>
+              <div class="fc-fields" style="border-top:none;padding-top:0;">
+                <div class="fc-field">
+                  <label class="fc-label">Present Post Code</label>
+                  <input class="fc-input" data-setting="presentPostCode" value="${esc(s.presentPostCode)}" />
+                </div>
+                <div class="fc-field">
+                  <label class="fc-label">Cash Usage (Food BDT)</label>
+                  <input class="fc-input" type="number" data-setting="cashUsageFoodAmount" value="${esc(s.cashUsageFoodAmount)}" />
+                </div>
+                <div class="fc-field full">
+                  <label class="fc-label">Default Bank Branch</label>
+                  <input class="fc-input" data-setting="bankBranch" value="${esc(s.bankBranch)}" />
+                </div>
+              </div>
+            </div>
           </div>
         </div>
-        <button type="button" class="fc-btn fc-btn-primary fc-btn-sm" data-action="save-settings">Save Settings</button>
       </div>
     `;
   }
 
   function render() {
     const stats = familyStore.getStats();
-    const prevPanel = root.querySelector('.fc-panel');
-    const savedPos = prevPanel
-      ? {
-          left: prevPanel.style.left,
-          top: prevPanel.style.top,
-          right: prevPanel.style.right,
-          bottom: prevPanel.style.bottom,
-        }
-      : null;
+    const cardholder = familyStore.getCardholder();
+    const otherCount = Math.max(0, familyStore.members.length - 1);
+    const detectedTab = typeof getCurrentPortalTab === 'function' ? getCurrentPortalTab() : null;
+    const detectedInfo = detectedTab !== null && PORTAL_TABS[detectedTab] ? PORTAL_TABS[detectedTab] : null;
 
-    if (uiState.minimized) {
+    if (uiState.collapsed) {
       root.innerHTML = `
-        <button type="button" class="fc-fab" id="fc-fab-btn" title="Open FC AutoFill">
+        <button type="button" class="fc-collapsed-tab" data-action="expand" title="Show FC AutoFill Top Bar">
           <span>FC AutoFill</span>
-          <span class="fc-fab-badge">${stats.totalCount}</span>
+          <span class="fc-collapsed-badge">${stats.totalCount}</span>
+          <span>▼</span>
         </button>
       `;
-      const fab = root.querySelector('#fc-fab-btn');
-      fab.addEventListener('click', () => {
-        uiState.minimized = false;
-        render();
-      });
+      syncBodyOffset();
+      bindEvents();
       return;
     }
 
+    const fillLabel = detectedInfo
+      ? detectedInfo.autoFillable
+        ? `Fill Step ${detectedInfo.step}: ${detectedInfo.title}`
+        : `Step ${detectedInfo.step}: Manual Photos`
+      : 'Fill Active Step';
+
+    const cardBtnText =
+      uiState.busy === 'cardholder'
+        ? 'Scanning Cardholder...'
+        : cardholder.scanned
+        ? `Cardholder ✓`
+        : 'Upload Cardholder';
+
+    const membersBtnText =
+      uiState.busy === 'members'
+        ? 'Scanning Members...'
+        : otherCount > 0
+        ? `Members (${otherCount}) ✓`
+        : 'Upload Members';
+
     root.innerHTML = `
-      <div class="fc-panel" id="fc-panel">
-        <div class="fc-header" id="fc-drag-handle">
-          <div class="fc-brand">
+      <div class="fc-dock" id="fc-dock">
+        <div class="fc-bar" id="fc-bar">
+          <div class="fc-bar-left">
             <div class="fc-logo">FC</div>
-            <div class="fc-title-wrap">
-              <div class="fc-title">FC AutoFill Helper</div>
-              <div class="fc-subtitle">fc.bhata.gov.bd · Zero-Cost OCR</div>
+            <div class="fc-brand-text">
+              <div class="fc-brand-title">FC AutoFill</div>
+              <div class="fc-brand-sub">${
+                cardholder.scanned
+                  ? esc(cardholder.nameEn || cardholder.nameBn || 'Cardholder ready')
+                  : '1. Cardholder → 2. Members → Fill'
+              }</div>
             </div>
           </div>
-          <div class="fc-header-actions">
-            <button type="button" class="fc-icon-btn" data-action="minimize" title="Minimize">−</button>
+
+          <div class="fc-bar-actions">
+            <button type="button" class="fc-action-btn ${cardholder.scanned ? 'done' : ''}" data-action="upload-cardholder" ${
+              uiState.busy ? 'disabled' : ''
+            } title="Upload Cardholder NID Front (+ optional Back)">
+              <span class="fc-step-dot">1</span>
+              <span>${esc(cardBtnText)}</span>
+            </button>
+
+            <button type="button" class="fc-action-btn ${otherCount > 0 ? 'done' : ''}" data-action="upload-members" ${
+              uiState.busy ? 'disabled' : ''
+            } title="Upload all other family members' NID / Birth Certificate photos at once">
+              <span class="fc-step-dot">2</span>
+              <span>${esc(membersBtnText)}</span>
+            </button>
+
+            <button type="button" class="fc-fill-btn" data-action="fill-current" ${
+              uiState.busy || (detectedInfo && !detectedInfo.autoFillable) ? 'disabled' : ''
+            }>
+              ⚡ ${esc(fillLabel)}
+            </button>
+          </div>
+
+          <div class="fc-bar-right">
+            <button type="button" class="fc-icon-btn ${uiState.drawer === 'review' ? 'active' : ''}" data-action="toggle-review" title="Review / Edit Scanned Data">
+              Review (${stats.totalCount})
+            </button>
+            <button type="button" class="fc-icon-btn ${uiState.drawer === 'settings' ? 'active' : ''}" data-action="toggle-settings" title="API Key & Settings">
+              ⚙
+            </button>
+            <button type="button" class="fc-icon-btn" data-action="collapse" title="Hide Bar">
+              ▲
+            </button>
           </div>
         </div>
 
-        <div class="fc-stats-bar">
-          <span>Household</span>
-          <div class="fc-stat-pills">
-            <span class="fc-pill">Total: ${stats.totalCount}</span>
-            <span class="fc-pill">M: ${stats.maleCount}</span>
-            <span class="fc-pill">F: ${stats.femaleCount}</span>
-            <span class="fc-pill">Kids: ${stats.childrenCount}</span>
+        ${
+          uiState.status
+            ? `
+          <div class="fc-status-strip fc-status-${esc(uiState.status.type)}">
+            <span>${esc(uiState.status.text)}</span>
+            <button type="button" class="fc-status-close" data-action="dismiss-status" title="Dismiss">×</button>
           </div>
-        </div>
+        `
+            : ''
+        }
 
-        <div class="fc-tabs">
-          <button type="button" class="fc-tab ${uiState.activeTab === 'scan' ? 'active' : ''}" data-action="tab" data-tab="scan">1. Scan (${stats.totalCount})</button>
-          <button type="button" class="fc-tab ${uiState.activeTab === 'fill' ? 'active' : ''}" data-action="tab" data-tab="fill">2. Fill Step</button>
-          <button type="button" class="fc-tab ${uiState.activeTab === 'settings' ? 'active' : ''}" data-action="tab" data-tab="settings">3. Settings</button>
-        </div>
+        ${uiState.drawer === 'review' ? renderReviewDrawer(detectedTab) : ''}
+        ${uiState.drawer === 'settings' ? renderSettingsDrawer() : ''}
 
-        <div class="fc-body">
-          ${
-            uiState.toast
-              ? `<div class="fc-toast fc-toast-${esc(uiState.toast.type)}">${esc(uiState.toast.text)}</div>`
-              : ''
-          }
-          ${
-            uiState.activeTab === 'scan'
-              ? renderScanTab()
-              : uiState.activeTab === 'fill'
-              ? renderFillTab()
-              : renderSettingsTab()
-          }
-        </div>
-
-        <input type="file" accept="image/*" id="fc-file-gallery" class="fc-hidden" />
-        <input type="file" accept="image/*" capture="environment" id="fc-file-camera" class="fc-hidden" />
+        <input type="file" accept="image/*" multiple id="fc-input-cardholder" class="fc-hidden" />
+        <input type="file" accept="image/*" multiple id="fc-input-members" class="fc-hidden" />
       </div>
     `;
 
-    const panel = root.querySelector('#fc-panel');
-    if (savedPos && savedPos.left) {
-      panel.style.left = savedPos.left;
-      panel.style.top = savedPos.top;
-      panel.style.right = savedPos.right;
-      panel.style.bottom = savedPos.bottom;
-    }
-    makeDraggable(root.querySelector('#fc-drag-handle'), panel);
+    syncBodyOffset();
     bindEvents();
   }
 
-  let pendingPick = null;
-
   function bindEvents() {
-    const fileGallery = root.querySelector('#fc-file-gallery');
-    const fileCamera = root.querySelector('#fc-file-camera');
+    const cardInput = root.querySelector('#fc-input-cardholder');
+    const membersInput = root.querySelector('#fc-input-members');
 
-    const onFileChange = (e) => {
-      const file = e.target.files?.[0];
-      e.target.value = '';
-      if (file && pendingPick) {
-        const { uid, side } = pendingPick;
-        pendingPick = null;
-        handleImagePick(uid, side, file);
-      }
-    };
-    fileGallery.addEventListener('change', onFileChange);
-    fileCamera.addEventListener('change', onFileChange);
+    if (cardInput) {
+      cardInput.addEventListener('change', (e) => {
+        const files = e.target.files;
+        e.target.value = '';
+        handleCardholderFiles(files);
+      });
+    }
 
-    root.addEventListener('click', (e) => {
-      const btn = e.target.closest('[data-action]');
-      if (!btn) return;
-      const action = btn.dataset.action;
+    if (membersInput) {
+      membersInput.addEventListener('change', (e) => {
+        const files = e.target.files;
+        e.target.value = '';
+        handleOtherMemberFiles(files);
+      });
+    }
 
-      if (action === 'minimize') {
-        uiState.minimized = true;
-        render();
-      } else if (action === 'tab') {
-        uiState.activeTab = btn.dataset.tab;
-        render();
-      } else if (action === 'add-member') {
-        const m = familyStore.addMember();
-        uiState.expandedCards.add(m.uid);
-        render();
-      } else if (action === 'remove-member') {
-        familyStore.removeMember(btn.dataset.uid);
-      } else if (action === 'reset-family') {
-        familyStore.resetFamily();
-        uiState.expandedCards = new Set([familyStore.getCardholder().uid]);
-        setToast('info', 'Started a fresh family session.');
-      } else if (action === 'toggle-edit') {
-        const uid = btn.dataset.uid;
-        if (uiState.expandedCards.has(uid)) uiState.expandedCards.delete(uid);
-        else uiState.expandedCards.add(uid);
-        render();
-      } else if (action === 'set-field') {
-        familyStore.updateMember(btn.dataset.uid, { [btn.dataset.field]: btn.dataset.val });
-      } else if (action === 'pick-img') {
-        pendingPick = { uid: btn.dataset.uid, side: btn.dataset.side };
-        (btn.dataset.mode === 'camera' ? fileCamera : fileGallery).click();
-      } else if (action === 'scan-member') {
-        handleScanMember(btn.dataset.uid);
-      } else if (action === 'toggle-key') {
-        uiState.showApiKey = !uiState.showApiKey;
-        render();
-      } else if (action === 'save-settings') {
-        setToast('success', 'Settings saved locally on this device.');
-      } else if (action === 'fill-current') {
-        const tab = typeof getCurrentPortalTab === 'function' ? getCurrentPortalTab() : null;
-        if (typeof onFillStep === 'function') {
-          const msg = onFillStep(tab);
-          if (msg) setToast(msg.type || 'info', msg.text || String(msg));
-        } else {
-          setToast('info', 'Auto-fill engine will be connected in Phase 4.');
+    root.querySelectorAll('[data-action]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const action = el.dataset.action;
+
+        if (action === 'expand') {
+          uiState.collapsed = false;
+          render();
+        } else if (action === 'collapse') {
+          uiState.collapsed = true;
+          uiState.drawer = null;
+          render();
+        } else if (action === 'toggle-review') {
+          uiState.drawer = uiState.drawer === 'review' ? null : 'review';
+          render();
+        } else if (action === 'toggle-settings') {
+          uiState.drawer = uiState.drawer === 'settings' ? null : 'settings';
+          render();
+        } else if (action === 'close-drawer') {
+          uiState.drawer = null;
+          render();
+        } else if (action === 'dismiss-status') {
+          uiState.status = null;
+          render();
+        } else if (action === 'upload-cardholder') {
+          if (ensureApiKeyOrPrompt() && cardInput) cardInput.click();
+        } else if (action === 'upload-members') {
+          if (ensureApiKeyOrPrompt() && membersInput) membersInput.click();
+        } else if (action === 'fill-current') {
+          const tab = typeof getCurrentPortalTab === 'function' ? getCurrentPortalTab() : null;
+          if (typeof onFillStep === 'function') {
+            const msg = onFillStep(tab);
+            if (msg) setStatus(msg.type || 'info', msg.text || String(msg));
+          }
+        } else if (action === 'fill-step') {
+          const tab = Number(el.dataset.tab);
+          if (typeof onFillStep === 'function') {
+            const msg = onFillStep(tab);
+            if (msg) setStatus(msg.type || 'info', msg.text || String(msg));
+          }
+        } else if (action === 'add-member') {
+          familyStore.addMember();
+        } else if (action === 'remove-member') {
+          familyStore.removeMember(el.dataset.uid);
+        } else if (action === 'reset-family') {
+          familyStore.resetFamily();
+          setStatus('info', 'Cleared previous family. Ready for a new family.');
+        } else if (action === 'set-field') {
+          familyStore.updateMember(el.dataset.uid, { [el.dataset.field]: el.dataset.val });
+        } else if (action === 'toggle-key') {
+          uiState.showApiKey = !uiState.showApiKey;
+          render();
         }
-      } else if (action === 'fill-step') {
-        const tab = Number(btn.dataset.tab);
-        if (typeof onFillStep === 'function') {
-          const msg = onFillStep(tab);
-          if (msg) setToast(msg.type || 'info', msg.text || String(msg));
-        } else {
-          setToast('info', `Step trigger (tab ${tab}) ready — Vue auto-filler connects in Phase 4.`);
-        }
-      }
+      });
     });
 
-    // Live inline editing without losing focus on keystroke
     root.querySelectorAll('[data-edit]').forEach((input) => {
       input.addEventListener('change', (e) => {
         const uid = e.target.dataset.uid;
@@ -565,16 +566,27 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
         const key = e.target.dataset.setting;
         const val = e.target.type === 'number' ? Number(e.target.value) || 0 : e.target.value.trim();
         familyStore.updateSettings({ [key]: val });
+        if (key === 'geminiApiKey' && val) {
+          setStatus('success', 'API key saved locally. You can now upload Cardholder & Member photos.');
+        }
       });
     });
   }
 
-  familyStore.subscribe(() => render());
+  const onResize = () => syncBodyOffset();
+  window.addEventListener('resize', onResize);
+
+  const unsubscribe = familyStore.subscribe(() => render());
   render();
 
   return {
     refresh: render,
-    setToast,
-    destroy: () => host.remove(),
+    setToast: setStatus,
+    destroy: () => {
+      unsubscribe();
+      window.removeEventListener('resize', onResize);
+      document.body.style.paddingTop = originalBodyPaddingTop;
+      host.remove();
+    },
   };
 }

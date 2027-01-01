@@ -10,7 +10,6 @@ export const STORAGE_KEYS = {
 
 export const DEFAULT_SETTINGS = {
   geminiApiKey: '',
-  geminiModel: 'gemini-2.5-flash-lite',
   presentPostCode: '1400',
   presentAddress: '', // Intentionally empty by user preference
   bankBranch: 'Narayanganj Branch',
@@ -20,10 +19,17 @@ export const DEFAULT_SETTINGS = {
   cashUsageFoodAmount: 2500,
 };
 
-export const GEMINI_MODELS = [
-  { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite (Fastest / Free Tier)' },
-  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Higher Accuracy / Free Tier)' },
+/**
+ * Verified Free-Tier multimodal models (from ai.google.dev/gemini-api/docs/models & pricing).
+ * Tried automatically in priority order if a model hits rate limits (429) or is unavailable.
+ */
+export const GEMINI_FALLBACK_MODELS = [
+  'gemini-helium',
+  'gemini-3.8-flash',
+  'gemini-3.5-flash-lite',
 ];
+
+export const GEMINI_MODELS = GEMINI_FALLBACK_MODELS.map((id) => ({ id, label: id }));
 
 /**
  * Portal `activeTab` -> Step metadata (verified from data-family-card-tab)

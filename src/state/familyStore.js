@@ -49,9 +49,14 @@ function safeWriteStorage(key, value) {
 class FamilyStore {
   constructor() {
     this.listeners = new Set();
+    const savedSettings = safeReadStorage(STORAGE_KEYS.SETTINGS, {});
+    // Drop legacy manual model key; OCR now uses automatic Free-Tier fallback chain
+    if (savedSettings && 'geminiModel' in savedSettings) {
+      delete savedSettings.geminiModel;
+    }
     this.settings = {
       ...DEFAULT_SETTINGS,
-      ...safeReadStorage(STORAGE_KEYS.SETTINGS, {}),
+      ...savedSettings,
     };
     const savedSession = safeReadStorage(STORAGE_KEYS.SESSION, null);
     this.members =
@@ -90,6 +95,42 @@ class FamilyStore {
 
   getCardholder() {
     return this.members[0];
+  }
+
+  setCardholderFromScan(scanned) {
+    const card = this.members[0];
+    Object.assign(card, scanned, {
+      isSelf: true,
+      gender: 'Female',
+      scanned: true,
+    });
+    if (scanned.dob !== undefined) {
+      const norm = normalizeDob(scanned.dob);
+      card.dob = norm.ddmmyyyy;
+      card.dobIso = norm.yyyymmdd;
+    }
+    this.notify();
+    return card;
+  }
+
+  setOtherMembersFromBatch(scannedList, { append = false } = {}) {
+    const created = (scannedList || []).map((item) => {
+      const m = createEmptyMember(false);
+      Object.assign(m, item, { isSelf: false, scanned: true });
+      if (item.dob !== undefined) {
+        const norm = normalizeDob(item.dob);
+        m.dob = norm.ddmmyyyy;
+        m.dobIso = norm.yyyymmdd;
+      }
+      return m;
+    });
+    if (append) {
+      this.members.push(...created);
+    } else {
+      this.members = [this.members[0], ...created];
+    }
+    this.notify();
+    return created;
   }
 
   addMember() {
