@@ -113,10 +113,11 @@ function fillStep2(vm, store) {
   }
 
   if (Array.isArray(vm.marital_status)) {
-    const married = findOptionByPatterns(vm.marital_status, [
-      s.defaultMaritalStatus,
-      ...MEMBER_DEFAULTS.maritalMarriedPatterns,
-    ]);
+    const married = findOptionByPatterns(
+      vm.marital_status,
+      [s.defaultMaritalStatus, ...MEMBER_DEFAULTS.maritalMarriedPatterns],
+      ['unmarried', 'অবিবাহিত']
+    );
     if (married) {
       setReactive(vm, vm.data, 'marital_status', married.id);
       count++;
@@ -385,23 +386,6 @@ function fillStep8(vm, store) {
     MEMBER_DEFAULTS.genderFemalePatterns
   );
 
-  // Dynamically locate the portal's Relationship options list on vm
-  const relationItems =
-    vm.family_member_relations ||
-    vm.family_member_relationships ||
-    vm.relations ||
-    vm.relationships ||
-    vm.relationship_list ||
-    vm.member_relations ||
-    (() => {
-      for (const k of Object.keys(vm)) {
-        if (/relation/i.test(k) && Array.isArray(vm[k]) && vm[k].length > 0) {
-          return vm[k];
-        }
-      }
-      return [];
-    })();
-
   let membersFilled = 0;
 
   vm.familyMembers.forEach((row, idx) => {
@@ -441,24 +425,20 @@ function fillStep8(vm, store) {
       if (gOpt) setIfUnlocked('gender_id', gOpt.id);
       if (religionOpt) setIfUnlocked('religion_id', religionOpt.id);
 
-      // Fill Relationship dropdown from the user's selected relation in "New Family"
-      if (src.relation && relationItems.length > 0) {
-        const relRule = RELATION_OPTIONS.find((r) => r.id === src.relation);
-        const relOpt = relRule
-          ? findOptionByPatterns(relationItems, relRule.patterns, relRule.excludePatterns || [])
-          : findOptionByPatterns(relationItems, [src.relation]);
-        if (relOpt) {
-          const relFieldKey =
-            'relation_id' in row
-              ? 'relation_id'
-              : 'relationship_id' in row
-              ? 'relationship_id'
-              : 'relation_with_applicant_id' in row
-              ? 'relation_with_applicant_id'
-              : 'family_relation_id' in row
-              ? 'family_relation_id'
-              : 'relation_id';
-          setIfUnlocked(relFieldKey, relOpt.id);
+      // Fill Relationship dropdown using verified portal API: vm.familyMemberRelationshipOptions(idx) -> row.relationship_id
+      if (src.relation) {
+        const relOptions =
+          typeof vm.familyMemberRelationshipOptions === 'function'
+            ? vm.familyMemberRelationshipOptions(idx) || []
+            : vm.relations_with_bef || [];
+        if (relOptions.length > 0) {
+          const relRule = RELATION_OPTIONS.find((r) => r.id === src.relation);
+          const relOpt = relRule
+            ? findOptionByPatterns(relOptions, relRule.patterns, relRule.excludePatterns || [])
+            : findOptionByPatterns(relOptions, [src.relation]);
+          if (relOpt) {
+            setIfUnlocked('relationship_id', relOpt.id);
+          }
         }
       }
 

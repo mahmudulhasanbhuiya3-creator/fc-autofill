@@ -195,8 +195,9 @@ export function findNumericOption(items, count) {
 }
 
 /**
- * Trigger Vue $nextTick + gentle DOM input/change events inside the visible tab
- * so VeeValidate and browser form state stay synchronized.
+ * Trigger Vue $nextTick + gentle DOM input/change events ONLY on plain text inputs/textareas
+ * inside the visible tab. Explicitly skips Vuetify v-select / v-autocomplete / v-combobox /
+ * radios / checkboxes whose inner <input> has value="" and would wipe out selected dropdowns.
  */
 export function syncDomEvents(vm, tabKey) {
   const fire = () => {
@@ -204,7 +205,14 @@ export function syncDomEvents(vm, tabKey) {
       document.querySelector(`[data-family-card-tab="${tabKey}"]`) || document.body;
     const inputs = container.querySelectorAll('input:not([disabled]), textarea:not([disabled])');
     inputs.forEach((el) => {
-      if (el.type === 'file' || el.type === 'hidden') return;
+      if (el.type === 'file' || el.type === 'hidden' || el.type === 'radio' || el.type === 'checkbox') {
+        return;
+      }
+      if (el.readOnly) return;
+      if (el.closest('.v-select, .v-autocomplete, .v-combobox, .v-input--selection-controls')) {
+        return;
+      }
+      if (!el.value) return;
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
     });
