@@ -209,7 +209,7 @@ const MAX_MEMBERS_PER_BATCH = 3;
  * - Stops immediately on auth/key errors (400/403); falls back on timeout, 429, 404, 500/503
  */
 async function callGeminiWithFallback({ apiKey, parts, responseSchema, onProgress }) {
-  const key = (apiKey || '').trim();
+  const key = String(apiKey || '').replace(/\s+/g, '');
   if (!key) {
     throw new Error('Gemini API key is missing. Tap Settings (⚙) and paste your free API key.');
   }
@@ -228,7 +228,7 @@ async function callGeminiWithFallback({ apiKey, parts, responseSchema, onProgres
 
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
       model
-    )}:generateContent?key=${encodeURIComponent(key)}`;
+    )}:generateContent`;
 
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS) : null;
@@ -237,7 +237,10 @@ async function callGeminiWithFallback({ apiKey, parts, responseSchema, onProgres
     try {
       res = await fetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': key,
+        },
         signal: controller ? controller.signal : undefined,
         body: JSON.stringify({
           contents: [{ role: 'user', parts }],
@@ -266,11 +269,19 @@ async function callGeminiWithFallback({ apiKey, parts, responseSchema, onProgres
         // ignore JSON parse errors on error body
       }
 
-      // Invalid API key or permission error — do not retry other models
-      if (res.status === 400 || res.status === 403) {
+      // Invalid API key or permission error — stop immediately, do not retry other models
+      if (res.status === 401 || res.status === 403 || res.status === 400) {
         const lower = detail.toLowerCase();
-        if (lower.includes('api key') || lower.includes('permission') || res.status === 403) {
-          throw new Error(`Invalid Gemini API key (${res.status}). ${detail}`);
+        if (
+          res.status === 401 ||
+          res.status === 403 ||
+          lower.includes('api key') ||
+          lower.includes('permission') ||
+          lower.includes('unauthenticated')
+        ) {
+          throw new Error(
+            `Invalid Gemini API key (HTTP ${res.status}). ${detail || 'Open Settings (⚙), tap Clear, and paste a valid AI Studio key.'}`
+          );
         }
       }
 
@@ -297,6 +308,38 @@ async function callGeminiWithFallback({ apiKey, parts, responseSchema, onProgres
   throw new Error(
     `All Gemini models failed (${GEMINI_FALLBACK_MODELS.join(' -> ')}). Details: ${errors.join(' | ')}`
   );
+}
+
+/**
+ * Lightweight zero-token API key check against Google's models list endpoint.
+ */
+export async function testGeminiApiKey(apiKey) {
+  const key = String(apiKey || '').replace(/\s+/g, '');
+  if (!key) {
+    return { ok: false, message: 'API key is empty. Paste your key from aistudio.google.com/apikey.' };
+  }
+  try {
+    const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=5', {
+      method: 'GET',
+      headers: { 'x-goog-api-key': key },
+    });
+    if (res.ok) {
+      return { ok: true, message: `API key is valid! (${key.length} chars)` };
+    }
+    let detail = '';
+    try {
+      const errJson = await res.json();
+      detail = errJson?.error?.message || '';
+    } catch {
+      // ignore
+    }
+    return {
+      ok: false,
+      message: `Key rejected (HTTP ${res.status}): ${detail || 'Check that it is a valid AI Studio key.'}`,
+    };
+  } catch (err) {
+    return { ok: false, message: `Network error testing key: ${err?.message || err}` };
+  }
 }
 
 /**

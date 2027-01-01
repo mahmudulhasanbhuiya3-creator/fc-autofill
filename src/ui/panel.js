@@ -26,7 +26,7 @@ import {
   getPortalProfessionOptions,
 } from '../filler/vueBridge.js';
 import { compressImageFile } from '../services/imageCompress.js';
-import { scanSubmittedFamilyWithGemini } from '../services/geminiOcr.js';
+import { scanSubmittedFamilyWithGemini, testGeminiApiKey } from '../services/geminiOcr.js';
 import { calculateAge } from '../services/addressParser.js';
 import { familyStore } from '../state/familyStore.js';
 import { PANEL_CSS } from './styles.js';
@@ -651,6 +651,13 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab, onExit } = {}) {
 
   function renderSettingsDrawer() {
     const s = familyStore.settings;
+    const cleanKey = String(s.geminiApiKey || '').replace(/\s+/g, '');
+    const keyHint = cleanKey
+      ? `Saved: ${cleanKey.slice(0, 6)}…${cleanKey.slice(-4)} (${cleanKey.length} chars${
+          cleanKey.length > 55 ? ' — looks double-pasted! Tap Clear & re-paste' : ''
+        })`
+      : 'No API key saved yet.';
+
     return `
       <div class="fc-drawer">
         <div class="fc-drawer-inner">
@@ -665,11 +672,20 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab, onExit } = {}) {
               <div class="fc-field full">
                 <label class="fc-label">One API key — automatic model fallback enabled</label>
                 <div class="fc-input-wrap">
-                  <input class="fc-input" type="${uiState.showApiKey ? 'text' : 'password'}" data-setting="geminiApiKey" value="${esc(s.geminiApiKey)}" placeholder="AIza..." />
+                  <input class="fc-input" type="${uiState.showApiKey ? 'text' : 'password'}" data-setting="geminiApiKey" value="${esc(cleanKey)}" placeholder="AIza..." autocomplete="off" spellcheck="false" />
                   <button type="button" class="fc-btn fc-btn-outline" data-action="toggle-key">
                     ${uiState.showApiKey ? 'Hide' : 'Show'}
                   </button>
                 </div>
+                <div style="display:flex;gap:6px;margin-top:4px;">
+                  <button type="button" class="fc-btn fc-btn-emerald" style="flex:1;" data-action="test-key">
+                    Test API Key
+                  </button>
+                  <button type="button" class="fc-btn fc-btn-danger-ghost" style="min-height:34px;padding:6px 12px;" data-action="clear-key">
+                    Clear
+                  </button>
+                </div>
+                <span class="fc-help">${esc(keyHint)}</span>
                 <span class="fc-help">
                   Auto fallback: ${esc(GEMINI_FALLBACK_MODELS.join(' → '))}. Saved locally in this browser only.
                 </span>
@@ -898,6 +914,19 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab, onExit } = {}) {
         } else if (action === 'toggle-key') {
           uiState.showApiKey = !uiState.showApiKey;
           render();
+        } else if (action === 'clear-key') {
+          familyStore.updateSettings({ geminiApiKey: '' });
+          setStatus('info', 'API key cleared. Paste a fresh key from aistudio.google.com/apikey.');
+        } else if (action === 'test-key') {
+          const inputEl = root.querySelector('[data-setting="geminiApiKey"]');
+          const liveKey = (inputEl ? inputEl.value : familyStore.settings.geminiApiKey || '').replace(/\s+/g, '');
+          if (liveKey !== familyStore.settings.geminiApiKey) {
+            familyStore.updateSettings({ geminiApiKey: liveKey });
+          }
+          setStatus('info', 'Testing Gemini API key...');
+          testGeminiApiKey(liveKey).then((res) => {
+            setStatus(res.ok ? 'success' : 'error', res.message);
+          });
         }
       });
     });
@@ -955,12 +984,29 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab, onExit } = {}) {
     });
 
     root.querySelectorAll('[data-setting]').forEach((el) => {
+      if (el.dataset.setting === 'geminiApiKey') {
+        // Persist silently on every input/paste so tapping Done or Test Key never loses it
+        el.addEventListener('input', (e) => {
+          const cleaned = String(e.target.value || '').replace(/\s+/g, '');
+          familyStore.settings.geminiApiKey = cleaned;
+          try {
+            localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(familyStore.settings));
+          } catch {
+            // ignore
+          }
+        });
+      }
       el.addEventListener('change', (e) => {
         const key = e.target.dataset.setting;
-        const val = e.target.type === 'number' ? Number(e.target.value) || 0 : e.target.value.trim();
+        const val =
+          key === 'geminiApiKey'
+            ? String(e.target.value || '').replace(/\s+/g, '')
+            : e.target.type === 'number'
+              ? Number(e.target.value) || 0
+              : e.target.value.trim();
         familyStore.updateSettings({ [key]: val });
         if (key === 'geminiApiKey' && val) {
-          setStatus('success', 'API key saved locally. Click New Family to upload photos.');
+          setStatus('success', `API key saved (${val.length} chars). Tap "Test API Key" to verify.`);
         }
       });
     });
