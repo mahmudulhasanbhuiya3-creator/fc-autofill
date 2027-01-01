@@ -6,6 +6,8 @@
 export const STORAGE_KEYS = {
   SETTINGS: 'fc_autofill_settings_v1',
   SESSION: 'fc_autofill_session_v1',
+  ACTIVE: 'fc_autofill_active_v1',
+  DRAFT: 'fc_autofill_draft_v1',
 };
 
 export const DEFAULT_SETTINGS = {
@@ -85,6 +87,189 @@ export const RELATION_OPTIONS = [
   { id: 'daughter_in_law', label: 'Daughter-in-law (পুত্রবধূ)', patterns: ['daughter-in-law', 'daughter in law', 'পুত্রবধূ', 'বৌমা', 'ছেলের বউ'] },
   { id: 'grandson', label: 'Grandson (নাতি)', patterns: ['grandson', 'grand son', 'নাতি', 'নাতী'] },
   { id: 'granddaughter', label: 'Granddaughter (নাতনি)', patterns: ['granddaughter', 'grand daughter', 'নাতনি', 'নাতনী'] },
+  { id: 'other', label: 'Other (অন্যান্য)', patterns: ['other', 'অন্যান্য'] },
+];
+
+/**
+ * Relations that default to "Married" in Step 8; all other relations default to "Unmarried".
+ */
+export const MARRIED_RELATIONS = new Set([
+  'self',
+  'husband',
+  'father',
+  'mother',
+  'father_in_law',
+  'mother_in_law',
+  'son_in_law',
+  'daughter_in_law',
+]);
+
+export function getDefaultMaritalStatus(relation) {
+  return MARRIED_RELATIONS.has(relation) ? 'married' : 'unmarried';
+}
+
+/**
+ * Verified Step 8 "Education Status" options & their Step 7 PMT range mapping.
+ */
+export const EDUCATION_OPTIONS = [
+  {
+    id: 'illiterate',
+    label: 'Illiterate/Did not attend any educational institution',
+    patterns: ['illiterate', 'did not attend', 'নিরক্ষর', 'অশিক্ষিত', 'কোনো শিক্ষা প্রতিষ্ঠানে যায়নি'],
+    step7Range: 'uneducated',
+  },
+  {
+    id: 'pre_primary',
+    label: 'Play / Nursery / KG / Pre-Primary',
+    patterns: ['play', 'nursery', 'pre-primary', 'প্রাক-প্রাথমিক', 'নার্সারি', 'কেজি'],
+    step7Range: 'uneducated',
+  },
+  {
+    id: 'class_1',
+    label: 'Class 1',
+    patterns: ['class 1', '১ম শ্রেণি', 'প্রথম শ্রেণি'],
+    excludePatterns: ['1-4', '1-5', '10', '11', '12', '13'],
+    step7Range: 'class_1_5',
+  },
+  {
+    id: 'class_1_4',
+    label: 'Class 1-4',
+    patterns: ['class 1-4', '1-4', '১ম-৪র্থ', '১-৪'],
+    step7Range: 'class_1_5',
+  },
+  {
+    id: 'class_5',
+    label: 'class 5/PSC/Ebtedayi',
+    patterns: ['class 5', 'psc', 'ebtedayi', '৫ম', 'পঞ্চম', 'পিএসসি', 'ইবতেদায়ী'],
+    step7Range: 'class_1_5',
+  },
+  {
+    id: 'class_6_7',
+    label: 'class 6-7',
+    patterns: ['class 6-7', '6-7', '৬ষ্ঠ-৭ম', '৬-৭'],
+    step7Range: 'class_6_12',
+  },
+  {
+    id: 'class_8',
+    label: '8th Class/JSC/JDC',
+    patterns: ['8th class', 'jsc', 'jdc', '৮ম', 'অষ্টম', 'জেএসসি', 'জেডিসি'],
+    step7Range: 'class_6_12',
+  },
+  {
+    id: 'class_9',
+    label: 'class 9',
+    patterns: ['class 9', '৯ম', 'নবম'],
+    step7Range: 'class_6_12',
+  },
+  {
+    id: 'ssc',
+    label: 'SSC/Dakhil/O-Level',
+    patterns: ['ssc', 'dakhil', 'o-level', 'এসএসসি', 'দাখিল'],
+    step7Range: 'class_6_12',
+  },
+  {
+    id: 'hsc',
+    label: 'HSC/Alim/A-Level',
+    patterns: ['hsc', 'alim', 'a-level', 'এইচএসসি', 'আলিম'],
+    step7Range: 'class_6_12',
+  },
+  {
+    id: 'graduate',
+    label: 'Graduate',
+    patterns: ['graduate', 'স্নাতক', 'ডিগ্রি', 'অনার্স'],
+    excludePatterns: ['post graduate', 'postgraduate', 'স্নাতকোত্তর'],
+    step7Range: 'above_13',
+  },
+  {
+    id: 'post_graduate',
+    label: 'Post Graduate',
+    patterns: ['post graduate', 'postgraduate', 'স্নাতকোত্তর', 'মাস্টার্স'],
+    step7Range: 'above_13',
+  },
+  {
+    id: 'phd',
+    label: 'PHD',
+    patterns: ['phd', 'ph.d', 'পিএইচডি'],
+    step7Range: 'above_13',
+  },
+  {
+    id: 'mbbs_bds',
+    label: 'MBBS/BDS',
+    patterns: ['mbbs', 'bds', 'এমবিবিএস', 'বিডিএস'],
+    step7Range: 'above_13',
+  },
+  {
+    id: 'nursing_midwife',
+    label: 'Nursing/Midwife',
+    patterns: ['nursing', 'midwife', 'নার্সিং', 'মিডওয়াইফ'],
+    step7Range: 'above_13',
+  },
+];
+
+/**
+ * Step 7 PMT Education Range patterns (verified from portal screenshot).
+ */
+export const STEP7_EDUCATION_RANGE_PATTERNS = {
+  uneducated: ['uneducated', 'অশিক্ষিত', 'নিরক্ষর', 'শিক্ষা নেই'],
+  class_1_5: ['between class 1-5', 'class 1-5', '১-৫', '১ম-৫ম'],
+  class_6_12: ['between class 6-12', 'class 6-12', '৬-১২', '৬ষ্ঠ-১২শ'],
+  above_13: ['above class 13', 'class 13', '১৩', 'স্নাতক', 'উচ্চতর'],
+};
+
+/**
+ * Map a member's education value (either an EDUCATION_OPTIONS id or a live portal label)
+ * into one of Step 7's 4 range keys: 'uneducated' | 'class_1_5' | 'class_6_12' | 'above_13' | null.
+ */
+export function mapEducationToStep7Range(educationVal) {
+  const raw = String(educationVal || '').trim();
+  if (!raw) return null;
+
+  const byId = EDUCATION_OPTIONS.find((opt) => opt.id === raw);
+  if (byId) return byId.step7Range;
+
+  const lower = raw.toLowerCase();
+  for (const opt of EDUCATION_OPTIONS) {
+    const excluded = (opt.excludePatterns || []).some((ex) => lower.includes(ex.toLowerCase()));
+    if (excluded) continue;
+    if (
+      lower === opt.label.toLowerCase() ||
+      opt.patterns.some((p) => lower.includes(p.toLowerCase()))
+    ) {
+      return opt.step7Range;
+    }
+  }
+
+  // Fallback heuristics for any extra portal options (e.g. Diploma, Engineering, Masters)
+  if (/diploma|b\.?sc|b\.?a|b\.?com|bba|mba|master|honours|honors|engineering|degree|ডিপ্লোমা|ইঞ্জিনিয়ারিং/.test(lower)) {
+    return 'above_13';
+  }
+  if (/class\s*(6|7|8|9|10|11|12)|secondary|higher|মাধ্যমিক|উচ্চ মাধ্যমিক/.test(lower)) {
+    return 'class_6_12';
+  }
+  if (/class\s*(1|2|3|4|5)|primary|প্রাথমিক/.test(lower)) {
+    return 'class_1_5';
+  }
+  if (/illiterate|uneducated|none|no education|নিরক্ষর|অশিক্ষিত/.test(lower)) {
+    return 'uneducated';
+  }
+  return null;
+}
+
+/**
+ * Fallback Profession / Livelihood options used when portal's live `vm.family_member_livelihood`
+ * list is not yet loaded. Live portal options always take priority when available.
+ */
+export const PROFESSION_FALLBACK_OPTIONS = [
+  { id: 'homemaker', label: 'Homemaker (গৃহিণী)', patterns: ['homemaker', 'housewife', 'গৃহিণী'] },
+  { id: 'business', label: 'Business (ব্যবসা)', patterns: ['business', 'ব্যবসা', 'দোকান'] },
+  { id: 'private_job', label: 'Private Job (বেসরকারি চাকরি)', patterns: ['private', 'বেসরকারি চাকরি', 'চাকরি'] },
+  { id: 'day_laborer', label: 'Day Laborer (দিনমজুর)', patterns: ['day laborer', 'day labourer', 'দিনমজুর', 'শ্রমিক'] },
+  { id: 'garments', label: 'Garments / Factory Worker (গার্মেন্টস)', patterns: ['garment', 'factory', 'গার্মেন্টস', 'কারখানা'] },
+  { id: 'driver', label: 'Driver / Transport (চালক)', patterns: ['driver', 'transport', 'চালক', 'রিকশা', 'ভ্যান'] },
+  { id: 'agriculture', label: 'Agriculture / Farmer (কৃষি)', patterns: ['agriculture', 'farmer', 'কৃষি', 'কৃষক'] },
+  { id: 'student', label: 'Student (ছাত্র/ছাত্রী)', patterns: ['student', 'ছাত্র', 'ছাত্রী', 'শিক্ষার্থী'] },
+  { id: 'unemployed', label: 'Unemployed / None (বেকার/নেই)', patterns: ['unemployed', 'none', 'বেকার', 'কোনটিই নয়', 'নেই'] },
+  { id: 'retired', label: 'Retired / Elderly (অবসরপ্রাপ্ত)', patterns: ['retired', 'অবসরপ্রাপ্ত'] },
   { id: 'other', label: 'Other (অন্যান্য)', patterns: ['other', 'অন্যান্য'] },
 ];
 
@@ -195,6 +380,35 @@ export const STEP7_PMT_DEFAULTS = [
     source: 'stats.childrenCount',
   },
   {
+    key: 'household_head_education',
+    questionPatterns: [
+      "houehold head's education",
+      "household head's education",
+      "head's education",
+      'খানা প্রধানের শিক্ষা',
+      'খানাপ্রধানের শিক্ষা',
+    ],
+    excludePatterns: ['spouse', 'স্বামী', 'স্ত্রী'],
+    type: 'single',
+    source: 'education.cardholderRange',
+  },
+  {
+    key: 'spouse_education',
+    questionPatterns: [
+      "spouse's education",
+      'education of household head',
+      'education of spouse',
+      'spouse',
+      'স্বামী/স্ত্রীর শিক্ষা',
+      'স্বামীর শিক্ষা',
+      'স্ত্রীর শিক্ষা',
+    ],
+    requirePatterns: ['education', 'শিক্ষা'],
+    requireSubPatterns: ['spouse', 'স্বামী', 'স্ত্রী'],
+    type: 'single',
+    source: 'education.spouseRange',
+  },
+  {
     key: 'separate_kitchen',
     questionPatterns: ['separate kitchen', 'আলাদা রান্নাঘর'],
     type: 'single',
@@ -300,6 +514,7 @@ export const MEMBER_DEFAULTS = {
   selfLivelihoodPatterns: ['homemaker', 'housewife', 'গৃহিণী'],
   religionPatterns: ['islam', 'ইসলাম'],
   maritalMarriedPatterns: ['married', 'বিবাহিত'],
+  maritalUnmarriedPatterns: ['unmarried', 'single', 'অবিবাহিত'],
   genderFemalePatterns: ['female', 'নারী', 'মহিলা'],
   genderMalePatterns: ['male', 'পুরুষ'],
   // Radio numeric values verified from portal bundle: 1 = Yes, 0 = No

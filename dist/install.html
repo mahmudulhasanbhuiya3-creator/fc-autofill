@@ -18,7 +18,7 @@
 </head>
 <body>
   <div class="card">
-    <h1>FC AutoFill Helper (64.21 KB)</h1>
+    <h1>FC AutoFill Helper (82.44 KB)</h1>
     <p class="muted">Zero-install bookmarklet for <code>fc.bhata.gov.bd</code>. Auto-updates whenever you push to GitHub.</p>
   </div>
 
@@ -26,14 +26,22 @@
     <h2>1. Copy This Tiny Bookmarklet (Recommended)</h2>
     <p class="muted">On Android Tablet: tap <strong>Copy Loader Bookmarklet</strong>, edit any Chrome bookmark, name it <code>FC</code>, and paste into the URL field.<br/>On PC Chrome: drag the green <strong>FC AutoFill</strong> button to your Bookmarks Bar.</p>
     <p style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
-      <a class="btn btn-emerald" href="javascript:(()=&gt;{const u='https://mahmudulhasanbhuiya3-creator.github.io/fc-autofill/fc-autofill.min.js?t='+Date.now();const s=document.createElement('script');s.src=u;document.head.appendChild(s);})();">FC AutoFill</a>
+      <a class="btn btn-emerald" href="javascript:(()=&gt;{try{localStorage.setItem('fc_autofill_active_v1','1');}catch{}const u='https://mahmudulhasanbhuiya3-creator.github.io/fc-autofill/fc-autofill.min.js?t='+Date.now();const s=document.createElement('script');s.src=u;document.head.appendChild(s);})();">FC AutoFill</a>
       <button class="btn" onclick="copyText('loader-code', this)">Copy Loader Bookmarklet</button>
     </p>
-    <textarea id="loader-code" readonly>javascript:(()=&gt;{const u='https://mahmudulhasanbhuiya3-creator.github.io/fc-autofill/fc-autofill.min.js?t='+Date.now();const s=document.createElement('script');s.src=u;document.head.appendChild(s);})();</textarea>
+    <textarea id="loader-code" readonly>javascript:(()=&gt;{try{localStorage.setItem('fc_autofill_active_v1','1');}catch{}const u='https://mahmudulhasanbhuiya3-creator.github.io/fc-autofill/fc-autofill.min.js?t='+Date.now();const s=document.createElement('script');s.src=u;document.head.appendChild(s);})();</textarea>
   </div>
 
   <div class="card">
-    <h2>2. How to Launch on Chrome for Android</h2>
+    <h2>2. Auto-Stay on Refresh (Recommended for PC / Firefox / Edge / Kiwi)</h2>
+    <p class="muted">Install the 1-click Userscript (with Tampermonkey or Violentmonkey) so FC AutoFill automatically stays on top even after you refresh the page, until you click the <strong>✕</strong> Exit icon.</p>
+    <p>
+      <a class="btn btn-emerald" href="https://mahmudulhasanbhuiya3-creator.github.io/fc-autofill/fc-autofill.user.js">Install Auto-Stay Userscript</a>
+    </p>
+  </div>
+
+  <div class="card">
+    <h2>3. How to Launch on Chrome for Android</h2>
     <ol class="muted">
       <li>Open <code>fc.bhata.gov.bd</code> and go to your Family Card application form.</li>
       <li>Tap the <strong>Address Bar</strong> at the top (do <em>not</em> open the Bookmarks menu).</li>

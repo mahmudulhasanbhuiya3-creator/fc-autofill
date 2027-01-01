@@ -309,6 +309,10 @@ export async function scanSubmittedFamilyWithGemini({ apiKey, entries = [], onPr
       isCardholder: idx === 0,
       relation: idx === 0 ? 'self' : entry.relation || '',
       relationLabel: entry.relationLabel || entry.relation || '',
+      education: entry.education || '',
+      profession: entry.profession || '',
+      isStudent: entry.isStudent === 'yes' ? 'yes' : 'no',
+      maritalStatus: entry.maritalStatus || '',
       images: (entry.images || []).filter((img) => img && img.base64),
     }))
     .filter((entry) => entry.images.length > 0);
@@ -354,6 +358,10 @@ export async function scanSubmittedFamilyWithGemini({ apiKey, entries = [], onPr
     return {
       ...norm,
       relation: entry.relation,
+      education: entry.education,
+      profession: entry.profession,
+      isStudent: entry.isStudent,
+      maritalStatus: entry.maritalStatus,
     };
   });
 

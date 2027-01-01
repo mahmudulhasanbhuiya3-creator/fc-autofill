@@ -33,10 +33,74 @@ function writeBookmarklets() {
   fs.writeFileSync('dist/bookmarklet-inline.txt', inlineBookmarklet, 'utf8');
 
   const loaderTemplate =
-    `javascript:(()=>{const u='${PAGES_BASE}/fc-autofill.min.js?t='+Date.now();` +
+    `javascript:(()=>{try{localStorage.setItem('fc_autofill_active_v1','1');}catch{}` +
+    `const u='${PAGES_BASE}/fc-autofill.min.js?t='+Date.now();` +
     `const s=document.createElement('script');s.src=u;document.head.appendChild(s);})();`;
   fs.writeFileSync('dist/bookmarklet-loader.txt', loaderTemplate, 'utf8');
   fs.copyFileSync('dist/fc-autofill.min.js', 'docs/fc-autofill.min.js');
+
+  // Auto-reloading Userscript (Tampermonkey / Violentmonkey / Edge / Firefox / Kiwi)
+  // Stays on top across every page refresh until the user clicks the ✕ Exit button.
+  const userscript = `// ==UserScript==
+// @name         FC AutoFill Helper (fc.bhata.gov.bd)
+// @namespace    ${PAGES_BASE}/
+// @version      1.1.0
+// @description  Keeps FC AutoFill Helper docked on top across refreshes on fc.bhata.gov.bd until you click ✕ Exit.
+// @match        https://fc.bhata.gov.bd/*
+// @match        http://fc.bhata.gov.bd/*
+// @grant        none
+// @run-at       document-idle
+// ==/UserScript==
+
+(() => {
+  'use strict';
+  try {
+    if (localStorage.getItem('fc_autofill_active_v1') === '0') return;
+  } catch {}
+  if (window.__FC_AUTOFILL_UI__) return;
+  const s = document.createElement('script');
+  s.src = '${PAGES_BASE}/fc-autofill.min.js?t=' + Date.now();
+  document.head.appendChild(s);
+})();
+`;
+  fs.writeFileSync('dist/fc-autofill.user.js', userscript, 'utf8');
+  fs.writeFileSync('docs/fc-autofill.user.js', userscript, 'utf8');
+
+  // Unpacked Chrome Extension (dist/extension/) for true hard-refresh persistence
+  const extDir = path.join(distDir, 'extension');
+  fs.mkdirSync(extDir, { recursive: true });
+  const manifest = {
+    manifest_version: 3,
+    name: 'FC AutoFill Helper',
+    version: '1.1.0',
+    description: 'Keeps FC AutoFill Helper on top of fc.bhata.gov.bd across refreshes until ✕ Exit is clicked.',
+    content_scripts: [
+      {
+        matches: ['https://fc.bhata.gov.bd/*', 'http://fc.bhata.gov.bd/*'],
+        js: ['loader.js'],
+        run_at: 'document_idle',
+      },
+    ],
+    web_accessible_resources: [
+      {
+        resources: ['fc-autofill.min.js'],
+        matches: ['https://fc.bhata.gov.bd/*', 'http://fc.bhata.gov.bd/*'],
+      },
+    ],
+  };
+  const extLoader = `(() => {
+  try {
+    if (localStorage.getItem('fc_autofill_active_v1') === '0') return;
+  } catch {}
+  if (document.getElementById('fc-autofill-host')) return;
+  const s = document.createElement('script');
+  s.src = chrome.runtime.getURL('fc-autofill.min.js');
+  (document.head || document.documentElement).appendChild(s);
+})();
+`;
+  fs.writeFileSync(path.join(extDir, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
+  fs.writeFileSync(path.join(extDir, 'loader.js'), extLoader, 'utf8');
+  fs.copyFileSync('dist/fc-autofill.min.js', path.join(extDir, 'fc-autofill.min.js'));
 
   const kb = (Buffer.byteLength(code, 'utf8') / 1024).toFixed(2);
 
@@ -76,7 +140,15 @@ function writeBookmarklets() {
   </div>
 
   <div class="card">
-    <h2>2. How to Launch on Chrome for Android</h2>
+    <h2>2. Auto-Stay on Refresh (Recommended for PC / Firefox / Edge / Kiwi)</h2>
+    <p class="muted">Install the 1-click Userscript (with Tampermonkey or Violentmonkey) so FC AutoFill automatically stays on top even after you refresh the page, until you click the <strong>✕</strong> Exit icon.</p>
+    <p>
+      <a class="btn btn-emerald" href="${PAGES_BASE}/fc-autofill.user.js">Install Auto-Stay Userscript</a>
+    </p>
+  </div>
+
+  <div class="card">
+    <h2>3. How to Launch on Chrome for Android</h2>
     <ol class="muted">
       <li>Open <code>fc.bhata.gov.bd</code> and go to your Family Card application form.</li>
       <li>Tap the <strong>Address Bar</strong> at the top (do <em>not</em> open the Bookmarks menu).</li>

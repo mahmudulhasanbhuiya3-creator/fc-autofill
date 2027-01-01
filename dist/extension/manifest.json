@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "FC AutoFill Helper",
+  "version": "1.1.0",
+  "description": "Keeps FC AutoFill Helper on top of fc.bhata.gov.bd across refreshes until ✕ Exit is clicked.",
+  "content_scripts": [
+    {
+      "matches": [
+        "https://fc.bhata.gov.bd/*",
+        "http://fc.bhata.gov.bd/*"
+      ],
+      "js": [
+        "loader.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "fc-autofill.min.js"
+      ],
+      "matches": [
+        "https://fc.bhata.gov.bd/*",
+        "http://fc.bhata.gov.bd/*"
+      ]
+    }
+  ]
+}

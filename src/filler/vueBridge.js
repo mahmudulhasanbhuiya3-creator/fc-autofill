@@ -223,3 +223,107 @@ export function syncDomEvents(vm, tabKey) {
     setTimeout(fire, 30);
   }
 }
+
+export function getPortalOptionDisplayLabel(item) {
+  if (item == null) return '';
+  if (typeof item === 'string' || typeof item === 'number') return String(item);
+  return String(
+    item.name_en ||
+      item.name_bn ||
+      item.value_en ||
+      item.value_bn ||
+      item.title_en ||
+      item.title_bn ||
+      item.label ||
+      item.text ||
+      ''
+  ).trim();
+}
+
+/**
+ * Dynamically locate the portal's live Step 8 Education Status options array on `vm`.
+ */
+export function getPortalEducationOptions(vm) {
+  if (!vm || typeof vm !== 'object') return [];
+  const directKeys = [
+    'family_member_educations',
+    'family_member_education_status',
+    'family_member_education',
+    'family_member_education_statuses',
+    'education_status',
+    'education_statuses',
+    'educations',
+    'education_levels',
+  ];
+  for (const key of directKeys) {
+    if (Array.isArray(vm[key]) && vm[key].length > 0) {
+      return vm[key];
+    }
+  }
+
+  // Fallback: inspect array properties on `vm` for Step 8 Education Status items
+  for (const key of Object.keys(vm)) {
+    if (key.startsWith('$') || key.startsWith('_')) continue;
+    let val;
+    try {
+      val = vm[key];
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(val) || val.length < 4 || val.length > 60) continue;
+    const sample = val
+      .slice(0, 15)
+      .map((item) => getOptionLabels(item).join(' '))
+      .join(' | ');
+    if (
+      (sample.includes('illiterate') || sample.includes('ssc') || sample.includes('class 1-4')) &&
+      !sample.includes('between class 1-5')
+    ) {
+      return val;
+    }
+  }
+  return [];
+}
+
+/**
+ * Dynamically locate the portal's live Step 8 Profession / Livelihood options array on `vm`.
+ */
+export function getPortalProfessionOptions(vm) {
+  if (!vm || typeof vm !== 'object') return [];
+  const directKeys = [
+    'family_member_livelihood',
+    'family_member_livelihoods',
+    'family_member_professions',
+    'family_member_occupations',
+    'livelihoods',
+    'professions',
+    'occupations',
+  ];
+  for (const key of directKeys) {
+    if (Array.isArray(vm[key]) && vm[key].length > 0) {
+      return vm[key];
+    }
+  }
+  return [];
+}
+
+/**
+ * Detect the exact Education Status field key on a portal `familyMembers` row object.
+ */
+export function getPortalEducationFieldKey(row) {
+  if (!row || typeof row !== 'object') return 'education_status_id';
+  const candidates = [
+    'education_status_id',
+    'education_id',
+    'education_level_id',
+    'educational_qualification_id',
+    'education_status',
+  ];
+  for (const key of candidates) {
+    if (key in row) return key;
+  }
+  const matched = Object.keys(row).find((k) => /education/i.test(k) && k.endsWith('_id'));
+  if (matched) return matched;
+  const fallback = Object.keys(row).find((k) => /education/i.test(k));
+  return fallback || 'education_status_id';
+}

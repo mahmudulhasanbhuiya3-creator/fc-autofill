@@ -5,20 +5,52 @@
 import {
   BANK_DEFAULTS,
   CASH_USAGE_DEFAULTS,
+  EDUCATION_OPTIONS,
+  getDefaultMaritalStatus,
+  mapEducationToStep7Range,
   MEMBER_DEFAULTS,
   PORTAL_TABS,
+  PROFESSION_FALLBACK_OPTIONS,
   RELATION_OPTIONS,
   STEP5_ALLOWANCE_RULES,
+  STEP7_EDUCATION_RANGE_PATTERNS,
   STEP7_PMT_DEFAULTS,
 } from '../schema/portalMap.js';
 import {
   findNumericOption,
   findOptionByPatterns,
   findPortalVm,
+  getPortalEducationFieldKey,
+  getPortalEducationOptions,
+  getPortalProfessionOptions,
   matchesQuestion,
   setReactive,
   syncDomEvents,
 } from './vueBridge.js';
+
+function resolveDropdownOption(portalItems, selectedValue, fallbackCatalog = []) {
+  if (!Array.isArray(portalItems) || portalItems.length === 0) return null;
+  const raw = String(selectedValue ?? '').trim();
+  if (!raw) return null;
+
+  // 1. Direct ID match (when user selected from live portal options in our UI)
+  const byId = portalItems.find((item) => item && item.id != null && String(item.id) === raw);
+  if (byId) return byId;
+
+  // 2. Match via fallback catalog entry (patterns + exact label)
+  const cat = fallbackCatalog.find((entry) => entry.id === raw);
+  if (cat) {
+    const matched = findOptionByPatterns(
+      portalItems,
+      [cat.label, ...(cat.patterns || [])],
+      cat.excludePatterns || []
+    );
+    if (matched) return matched;
+  }
+
+  // 3. Match directly by raw label text
+  return findOptionByPatterns(portalItems, [raw]);
+}
 
 function isApplicantLocked(vm, field) {
   try {
@@ -270,6 +302,22 @@ function fillStep7(vm, store) {
   const vars = vm.PMTVariables || [];
   const pmtValues = vm.data.application_pmt || [];
   const stats = store.getStats();
+  const cardholder = store.getCardholder();
+  const spouse = store.members.find((m, idx) => idx > 0 && m.relation === 'husband') || null;
+  const educationList = getPortalEducationOptions(vm);
+
+  const resolveEduLabelForRange = (member) => {
+    if (!member || !member.education) return null;
+    // If stored as a live portal ID, resolve to its label first so range mapping works
+    const liveItem = educationList.find(
+      (item) => item && item.id != null && String(item.id) === String(member.education)
+    );
+    const labelOrId = liveItem ? liveItem.name_en || liveItem.name_bn || member.education : member.education;
+    return mapEducationToStep7Range(labelOrId);
+  };
+
+  const cardholderEduRange = resolveEduLabelForRange(cardholder);
+  const spouseEduRange = resolveEduLabelForRange(spouse);
   let count = 0;
 
   vars.forEach((variable, idx) => {
@@ -311,7 +359,15 @@ function fillStep7(vm, store) {
 
     // Case C: Single-select dropdown (field_type == 1)
     let matched = null;
-    if (rule.source) {
+    if (rule.source === 'education.cardholderRange') {
+      if (cardholderEduRange && STEP7_EDUCATION_RANGE_PATTERNS[cardholderEduRange]) {
+        matched = findOptionByPatterns(children, STEP7_EDUCATION_RANGE_PATTERNS[cardholderEduRange]);
+      }
+    } else if (rule.source === 'education.spouseRange') {
+      if (spouseEduRange && STEP7_EDUCATION_RANGE_PATTERNS[spouseEduRange]) {
+        matched = findOptionByPatterns(children, STEP7_EDUCATION_RANGE_PATTERNS[spouseEduRange]);
+      }
+    } else if (rule.source) {
       matched = findNumericOption(children, getStatValue(stats, rule.source));
     } else if (rule.optionPatterns) {
       matched = findOptionByPatterns(children, rule.optionPatterns, rule.excludeOptionPatterns || []);
@@ -335,14 +391,16 @@ function fillStep7(vm, store) {
     type: count > 0 ? 'success' : 'error',
     text:
       count > 0
-        ? `Step 7: Filled ${count} eligibility fields (Size: ${stats.totalCount}, Children: ${stats.childrenCount}).`
+        ? `Step 7: Filled ${count} eligibility fields (Size: ${stats.totalCount}, Children: ${stats.childrenCount}${
+            cardholderEduRange || spouseEduRange ? ', Education ranges auto-filled' : ''
+          }).`
         : 'Step 7: PMTVariables not loaded on this step.',
   };
 }
 
 /**
  * Step 8 (activeTab === 6): Family Members (Member 1 Self + Members 2+)
- * Note: For Members 2+, `is_currently_student` is intentionally NOT filled per user rule.
+ * Fills education, profession, student radio, and default/overridden marital status for every member.
  */
 function fillStep8(vm, store) {
   const scanned = store.members;
@@ -369,14 +427,26 @@ function fillStep8(vm, store) {
     vm.family_member_health_conditions || [],
     MEMBER_DEFAULTS.healthPatterns
   );
+  const educationList = getPortalEducationOptions(vm);
+  const professionList = getPortalProfessionOptions(vm);
   const homemakerOpt = findOptionByPatterns(
-    vm.family_member_livelihood || [],
+    professionList,
     MEMBER_DEFAULTS.selfLivelihoodPatterns
   );
   const religionOpt = findOptionByPatterns(vm.religion || [], [
     store.settings.defaultReligion,
     ...MEMBER_DEFAULTS.religionPatterns,
   ]);
+  const maritalList = Array.isArray(vm.marital_status) ? vm.marital_status : [];
+  const marriedOpt = findOptionByPatterns(
+    maritalList,
+    MEMBER_DEFAULTS.maritalMarriedPatterns,
+    MEMBER_DEFAULTS.maritalUnmarriedPatterns
+  );
+  const unmarriedOpt = findOptionByPatterns(
+    maritalList,
+    MEMBER_DEFAULTS.maritalUnmarriedPatterns
+  );
   const maleGenderOpt = findOptionByPatterns(
     vm.family_member_genders?.length ? vm.family_member_genders : vm.genders || [],
     MEMBER_DEFAULTS.genderMalePatterns
@@ -406,15 +476,48 @@ function fillStep8(vm, store) {
     setIfUnlocked('is_ssnp_covered', MEMBER_DEFAULTS.RADIO_NO);
     setIfUnlocked('is_dss_training_or_financial_benefit', MEMBER_DEFAULTS.RADIO_NO);
 
+    // Education Status (for every member: Cardholder + Relatives)
+    if (src?.education && educationList.length > 0) {
+      const eduOpt = resolveDropdownOption(educationList, src.education, EDUCATION_OPTIONS);
+      if (eduOpt) {
+        const eduKey = getPortalEducationFieldKey(row);
+        setIfUnlocked(eduKey, eduOpt.id);
+      }
+    }
+
+    // Profession / Livelihood (for every member; Cardholder falls back to Homemaker)
+    const desiredProfession = src?.profession || (isSelf ? 'homemaker' : '');
+    if (desiredProfession && professionList.length > 0) {
+      const profOpt =
+        resolveDropdownOption(professionList, desiredProfession, PROFESSION_FALLBACK_OPTIONS) ||
+        (isSelf ? homemakerOpt : null);
+      if (profOpt) {
+        setIfUnlocked('livelihood_profession_id', profOpt.id);
+      }
+    } else if (isSelf && homemakerOpt) {
+      setIfUnlocked('livelihood_profession_id', homemakerOpt.id);
+    }
+
+    // Currently Student radio (for every member)
+    const studentVal =
+      src?.isStudent === 'yes' ? MEMBER_DEFAULTS.RADIO_YES : MEMBER_DEFAULTS.RADIO_NO;
+    setIfUnlocked('is_currently_student', studentVal);
+
+    // Marital Status (default Married for Self/Husband/Father/Mother/In-laws; Unmarried for Son/Daughter/others)
+    const desiredMarital =
+      src?.maritalStatus || getDefaultMaritalStatus(isSelf ? 'self' : src?.relation || '');
+    const maritalOpt = desiredMarital === 'married' ? marriedOpt : unmarriedOpt;
+    if (maritalOpt) {
+      const maritalKey = 'maritial_status_id' in row ? 'maritial_status_id' : 'marital_status_id';
+      setIfUnlocked(maritalKey, maritalOpt.id);
+    }
+
     if (isSelf) {
-      // Member 1 (Self): student = No, livelihood = Homemaker
-      setIfUnlocked('is_currently_student', MEMBER_DEFAULTS.RADIO_NO);
-      if (homemakerOpt) setIfUnlocked('livelihood_profession_id', homemakerOpt.id);
       membersFilled++;
       return;
     }
 
-    // Members 2+: fill scanned document info; DO NOT touch `is_currently_student`
+    // Members 2+: fill scanned document info
     if (src) {
       setIfUnlocked('name_bn', src.nameBn);
       setIfUnlocked('name_en', src.nameEn);
@@ -468,7 +571,7 @@ function fillStep8(vm, store) {
   syncDomEvents(vm, 6);
   return {
     type: 'success',
-    text: `Step 8: Filled ${membersFilled} member card(s). (Student box skipped for relatives.)`,
+    text: `Step 8: Filled ${membersFilled} member card(s) (education, profession, student & marital status included).`,
   };
 }
 

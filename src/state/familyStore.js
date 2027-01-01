@@ -4,14 +4,20 @@
  * Indices 1+ are relatives (Member 2, 3, ...).
  */
 
-import { DEFAULT_SETTINGS, MAX_TOTAL_MEMBERS, STORAGE_KEYS } from '../schema/portalMap.js';
+import {
+  DEFAULT_SETTINGS,
+  getDefaultMaritalStatus,
+  MAX_TOTAL_MEMBERS,
+  STORAGE_KEYS,
+} from '../schema/portalMap.js';
 import { calculateAge, normalizeDob } from '../services/addressParser.js';
 
 function createEmptyMember(isSelf = false) {
+  const relation = isSelf ? 'self' : '';
   return {
     uid: `m_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     isSelf,
-    relation: isSelf ? 'self' : '',
+    relation,
     docType: 'NID', // 'NID' | 'BRN'
     nameBn: '',
     nameEn: '',
@@ -26,6 +32,10 @@ function createEmptyMember(isSelf = false) {
     permanentAddressRaw: '',
     permanentAddress: '',
     postCode: '',
+    education: '',
+    profession: isSelf ? 'homemaker' : '',
+    isStudent: 'no', // 'yes' | 'no'
+    maritalStatus: getDefaultMaritalStatus(relation), // 'married' | 'unmarried'
     scanned: false,
   };
 }
@@ -62,11 +72,20 @@ class FamilyStore {
     const savedSession = safeReadStorage(STORAGE_KEYS.SESSION, null);
     this.members =
       Array.isArray(savedSession?.members) && savedSession.members.length > 0
-        ? savedSession.members
+        ? savedSession.members.map((m, idx) => {
+            const isSelf = idx === 0;
+            const rel = isSelf ? 'self' : m.relation || '';
+            return {
+              ...createEmptyMember(isSelf),
+              ...m,
+              isSelf,
+              relation: rel,
+              gender: isSelf ? 'Female' : m.gender === 'Female' ? 'Female' : 'Male',
+              maritalStatus: m.maritalStatus || getDefaultMaritalStatus(rel),
+              isStudent: m.isStudent === 'yes' ? 'yes' : 'no',
+            };
+          })
         : [createEmptyMember(true)];
-    // Ensure index 0 is always cardholder
-    this.members[0].isSelf = true;
-    this.members[0].gender = 'Female';
 
     // Ephemeral in-memory image thumbnails/base64 per member uid (not saved to localStorage)
     this.imageCache = new Map();
@@ -152,11 +171,16 @@ class FamilyStore {
 
     this.members = sliced.map((item, idx) => {
       const isSelf = idx === 0;
+      const relation = isSelf ? 'self' : item.relation || '';
       const m = createEmptyMember(isSelf);
       Object.assign(m, item, {
         isSelf,
-        relation: isSelf ? 'self' : item.relation || '',
+        relation,
         gender: isSelf ? 'Female' : item.gender === 'Female' ? 'Female' : 'Male',
+        education: item.education ?? '',
+        profession: item.profession ?? (isSelf ? 'homemaker' : ''),
+        isStudent: item.isStudent === 'yes' ? 'yes' : 'no',
+        maritalStatus: item.maritalStatus || getDefaultMaritalStatus(relation),
         scanned: true,
       });
       if (item.dob !== undefined) {
@@ -182,6 +206,9 @@ class FamilyStore {
     const member = this.members.find((m) => m.uid === uid);
     if (!member) return;
     Object.assign(member, patch);
+    if (patch.relation !== undefined && patch.maritalStatus === undefined && !member.isSelf) {
+      member.maritalStatus = getDefaultMaritalStatus(patch.relation);
+    }
     if (patch.dob !== undefined) {
       const norm = normalizeDob(patch.dob);
       member.dob = norm.ddmmyyyy;

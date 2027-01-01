@@ -10,11 +10,21 @@
  */
 
 import {
+  EDUCATION_OPTIONS,
   GEMINI_FALLBACK_MODELS,
+  getDefaultMaritalStatus,
   MAX_TOTAL_MEMBERS,
   PORTAL_TABS,
+  PROFESSION_FALLBACK_OPTIONS,
   RELATION_OPTIONS,
+  STORAGE_KEYS,
 } from '../schema/portalMap.js';
+import {
+  findPortalVm,
+  getPortalEducationOptions,
+  getPortalOptionDisplayLabel,
+  getPortalProfessionOptions,
+} from '../filler/vueBridge.js';
 import { compressImageFile } from '../services/imageCompress.js';
 import { scanSubmittedFamilyWithGemini } from '../services/geminiOcr.js';
 import { calculateAge } from '../services/addressParser.js';
@@ -30,16 +40,114 @@ function esc(str) {
 }
 
 function createDraftSlot(isCardholder = false) {
+  const relation = isCardholder ? 'self' : '';
   return {
     id: `d_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     isCardholder,
-    relation: isCardholder ? 'self' : '',
+    relation,
+    education: '',
+    profession: isCardholder ? 'homemaker' : '',
+    isStudent: 'no', // 'yes' | 'no'
+    maritalStatus: getDefaultMaritalStatus(relation),
     front: null, // compressed image object { dataUrl, base64, mimeType, kb }
     back: null,
   };
 }
 
-export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
+function loadSavedDraft() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.DRAFT);
+    if (!raw) return [createDraftSlot(true)];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed) || parsed.length === 0) return [createDraftSlot(true)];
+    return parsed.slice(0, MAX_TOTAL_MEMBERS).map((item, idx) => {
+      const isCardholder = idx === 0;
+      const relation = isCardholder ? 'self' : item.relation || '';
+      return {
+        ...createDraftSlot(isCardholder),
+        relation,
+        education: item.education || '',
+        profession: item.profession ?? (isCardholder ? 'homemaker' : ''),
+        isStudent: item.isStudent === 'yes' ? 'yes' : 'no',
+        maritalStatus: item.maritalStatus || getDefaultMaritalStatus(relation),
+      };
+    });
+  } catch {
+    return [createDraftSlot(true)];
+  }
+}
+
+function saveDraftMeta(draftList) {
+  try {
+    const meta = (draftList || []).map((slot, idx) => ({
+      isCardholder: idx === 0,
+      relation: idx === 0 ? 'self' : slot.relation || '',
+      education: slot.education || '',
+      profession: slot.profession || '',
+      isStudent: slot.isStudent === 'yes' ? 'yes' : 'no',
+      maritalStatus: slot.maritalStatus || getDefaultMaritalStatus(idx === 0 ? 'self' : slot.relation || ''),
+    }));
+    localStorage.setItem(STORAGE_KEYS.DRAFT, JSON.stringify(meta));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clearSavedDraft() {
+  try {
+    localStorage.removeItem(STORAGE_KEYS.DRAFT);
+  } catch {
+    // ignore
+  }
+}
+
+function getEducationChoices() {
+  const vm = findPortalVm();
+  const live = getPortalEducationOptions(vm);
+  if (live.length > 0) {
+    return live
+      .map((item) => ({
+        value: item.id != null ? String(item.id) : getPortalOptionDisplayLabel(item),
+        label: getPortalOptionDisplayLabel(item),
+      }))
+      .filter((o) => o.label);
+  }
+  return EDUCATION_OPTIONS.map((o) => ({ value: o.id, label: o.label }));
+}
+
+function getProfessionChoices() {
+  const vm = findPortalVm();
+  const live = getPortalProfessionOptions(vm);
+  if (live.length > 0) {
+    return live
+      .map((item) => ({
+        value: item.id != null ? String(item.id) : getPortalOptionDisplayLabel(item),
+        label: getPortalOptionDisplayLabel(item),
+      }))
+      .filter((o) => o.label);
+  }
+  return PROFESSION_FALLBACK_OPTIONS.map((o) => ({ value: o.id, label: o.label }));
+}
+
+function isChoiceSelected(choice, currentVal, fallbackCatalog) {
+  const cur = String(currentVal ?? '').trim();
+  if (!cur) return false;
+  if (String(choice.value) === cur) return true;
+  // If currentVal is a fallback id (e.g. 'homemaker') and choices came from live portal, match by patterns
+  const cat = fallbackCatalog.find((c) => c.id === cur);
+  if (cat) {
+    const lbl = choice.label.toLowerCase();
+    const excluded = (cat.excludePatterns || []).some((ex) => lbl.includes(ex.toLowerCase()));
+    if (!excluded) {
+      if (lbl === cat.label.toLowerCase() || (cat.patterns || []).some((p) => lbl.includes(p.toLowerCase()))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function mountOverlay({ onFillStep, getCurrentPortalTab, onExit } = {}) {
   const existing = document.getElementById('fc-autofill-host');
   if (existing) existing.remove();
 
@@ -63,7 +171,7 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
     submitting: false,
     status: null, // { type: 'info'|'success'|'warn'|'error', text: string }
     showApiKey: false,
-    draft: [createDraftSlot(true)], // index 0 = Cardholder, 1..8 = other members
+    draft: loadSavedDraft(), // index 0 = Cardholder, 1..8 = other members
   };
 
   let pendingPhotoPick = null; // { draftId, side: 'front'|'back' }
@@ -133,11 +241,16 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
 
     const entries = uiState.draft.map((slot, idx) => {
       const relOpt = RELATION_OPTIONS.find((r) => r.id === slot.relation);
+      const relation = idx === 0 ? 'self' : slot.relation;
       return {
         index: idx,
         isCardholder: idx === 0,
-        relation: idx === 0 ? 'self' : slot.relation,
+        relation,
         relationLabel: idx === 0 ? 'Cardholder' : relOpt ? relOpt.label : slot.relation,
+        education: slot.education || '',
+        profession: slot.profession || (idx === 0 ? 'homemaker' : ''),
+        isStudent: slot.isStudent === 'yes' ? 'yes' : 'no',
+        maritalStatus: slot.maritalStatus || getDefaultMaritalStatus(relation),
         images: [slot.front, slot.back].filter(Boolean),
       };
     });
@@ -161,6 +274,7 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
       uiState.drawer = null;
       // Reset draft for next family
       uiState.draft = [createDraftSlot(true)];
+      clearSavedDraft();
 
       const cardName = members[0]?.nameEn || members[0]?.nameBn || 'Cardholder';
       if (missingCardholderBack) {
@@ -180,8 +294,30 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
     }
   }
 
-  function renderDraftSlotCard(slot, idx) {
+  function renderDraftSlotCard(slot, idx, eduChoices, profChoices) {
     const isCard = idx === 0;
+    const renderPhotoSlot = (side, imgObj, titleLabel) => `
+      <div class="fc-photo-slot ${imgObj ? 'has-img' : ''}">
+        ${
+          imgObj
+            ? `
+          <button type="button" class="fc-photo-clear" data-action="clear-draft-photo" data-draft-id="${esc(slot.id)}" data-side="${side}" title="Remove">×</button>
+          <img class="fc-photo-thumb" src="${imgObj.dataUrl}" alt="${esc(titleLabel)}" />
+          <div class="fc-photo-label">${esc(titleLabel)} (${imgObj.kb} KB)</div>
+        `
+            : `<div class="fc-photo-label">${esc(titleLabel)}</div>`
+        }
+        <div class="fc-photo-actions">
+          <button type="button" class="fc-photo-btn fc-photo-btn-cam" data-action="capture-draft-photo" data-draft-id="${esc(slot.id)}" data-side="${side}" ${
+            uiState.submitting ? 'disabled' : ''
+          }>📷 Capture</button>
+          <button type="button" class="fc-photo-btn" data-action="pick-draft-photo" data-draft-id="${esc(slot.id)}" data-side="${side}" ${
+            uiState.submitting ? 'disabled' : ''
+          }>📁 Upload</button>
+        </div>
+      </div>
+    `;
+
     return `
       <div class="fc-card" data-draft-id="${esc(slot.id)}">
         <div class="fc-card-head">
@@ -216,36 +352,59 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
         `
         }
 
-        <div class="fc-photo-grid">
-          <div class="fc-photo-slot ${slot.front ? 'has-img' : ''}" data-action="pick-draft-photo" data-draft-id="${esc(slot.id)}" data-side="front">
-            ${
-              slot.front
-                ? `
-              <button type="button" class="fc-photo-clear" data-action="clear-draft-photo" data-draft-id="${esc(slot.id)}" data-side="front" title="Remove">×</button>
-              <img class="fc-photo-thumb" src="${slot.front.dataUrl}" alt="Photo 1" />
-              <div class="fc-photo-label">Photo 1 (${slot.front.kb} KB)</div>
-            `
-                : `
-              <div class="fc-photo-label">${isCard ? 'NID Front' : 'Photo 1 (Front / BRN)'}</div>
-              <div class="fc-photo-sub">Tap to upload</div>
-            `
-            }
+        <div class="fc-fields" style="border-top:none;padding-top:0;">
+          <div class="fc-field full">
+            <label class="fc-label">Education Status</label>
+            <select class="fc-select" data-draft-field="education" data-draft-id="${esc(slot.id)}" ${uiState.submitting ? 'disabled' : ''}>
+              <option value="">-- Select Education --</option>
+              ${eduChoices
+                .map(
+                  (o) =>
+                    `<option value="${esc(o.value)}" ${
+                      isChoiceSelected(o, slot.education, EDUCATION_OPTIONS) ? 'selected' : ''
+                    }>${esc(o.label)}</option>`
+                )
+                .join('')}
+            </select>
           </div>
 
-          <div class="fc-photo-slot ${slot.back ? 'has-img' : ''}" data-action="pick-draft-photo" data-draft-id="${esc(slot.id)}" data-side="back">
-            ${
-              slot.back
-                ? `
-              <button type="button" class="fc-photo-clear" data-action="clear-draft-photo" data-draft-id="${esc(slot.id)}" data-side="back" title="Remove">×</button>
-              <img class="fc-photo-thumb" src="${slot.back.dataUrl}" alt="Photo 2" />
-              <div class="fc-photo-label">Photo 2 (${slot.back.kb} KB)</div>
-            `
-                : `
-              <div class="fc-photo-label">${isCard ? 'NID Back (Optional)' : 'Photo 2 (Back / Opt.)'}</div>
-              <div class="fc-photo-sub">Tap to upload</div>
-            `
-            }
+          <div class="fc-field full">
+            <label class="fc-label">Profession</label>
+            <select class="fc-select" data-draft-field="profession" data-draft-id="${esc(slot.id)}" ${uiState.submitting ? 'disabled' : ''}>
+              <option value="">-- Select Profession --</option>
+              ${profChoices
+                .map(
+                  (o) =>
+                    `<option value="${esc(o.value)}" ${
+                      isChoiceSelected(o, slot.profession, PROFESSION_FALLBACK_OPTIONS) ? 'selected' : ''
+                    }>${esc(o.label)}</option>`
+                )
+                .join('')}
+            </select>
           </div>
+
+          <div class="fc-field full">
+            <label class="fc-label">Currently Student?</label>
+            <div class="fc-radio-group">
+              <label class="fc-radio-pill ${slot.isStudent === 'yes' ? 'active' : ''}">
+                <input type="radio" name="fc-draft-student-${esc(slot.id)}" value="yes" data-draft-student="${esc(slot.id)}" ${
+                  slot.isStudent === 'yes' ? 'checked' : ''
+                } ${uiState.submitting ? 'disabled' : ''} />
+                <span>Yes</span>
+              </label>
+              <label class="fc-radio-pill ${slot.isStudent !== 'yes' ? 'active' : ''}">
+                <input type="radio" name="fc-draft-student-${esc(slot.id)}" value="no" data-draft-student="${esc(slot.id)}" ${
+                  slot.isStudent !== 'yes' ? 'checked' : ''
+                } ${uiState.submitting ? 'disabled' : ''} />
+                <span>No</span>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="fc-photo-grid">
+          ${renderPhotoSlot('front', slot.front, isCard ? 'NID Front' : 'Photo 1 (Front / BRN)')}
+          ${renderPhotoSlot('back', slot.back, isCard ? 'NID Back (Opt.)' : 'Photo 2 (Back / Opt.)')}
         </div>
       </div>
     `;
@@ -254,13 +413,15 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
   function renderNewFamilyDrawer() {
     const count = uiState.draft.length;
     const canAddMore = count < MAX_TOTAL_MEMBERS;
+    const eduChoices = getEducationChoices();
+    const profChoices = getProfessionChoices();
 
     return `
       <div class="fc-drawer">
         <div class="fc-drawer-inner">
           <div class="fc-drawer-head">
             <div class="fc-drawer-title">
-              <span>New Family Upload</span>
+              <span>New Family Entry</span>
               <span class="fc-pill">${count} / ${MAX_TOTAL_MEMBERS} Members</span>
             </div>
             <div style="display:flex;gap:6px;">
@@ -274,7 +435,7 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
           </div>
 
           <div class="fc-card-grid">
-            ${uiState.draft.map((slot, idx) => renderDraftSlotCard(slot, idx)).join('')}
+            ${uiState.draft.map((slot, idx) => renderDraftSlotCard(slot, idx, eduChoices, profChoices)).join('')}
           </div>
 
           <div class="fc-drawer-footer">
@@ -295,10 +456,11 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
     `;
   }
 
-  function renderReviewMemberCard(member, idx) {
+  function renderReviewMemberCard(member, idx, eduChoices, profChoices) {
     const age = calculateAge(member.dob);
     const ageBadge = age !== null ? `${age}y${age < 18 ? ' · Child' : ''}` : '';
     const relOpt = RELATION_OPTIONS.find((r) => r.id === member.relation);
+    const maritalVal = member.maritalStatus || getDefaultMaritalStatus(member.isSelf ? 'self' : member.relation || '');
 
     return `
       <div class="fc-card" data-uid="${esc(member.uid)}">
@@ -329,6 +491,58 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
         }
 
         <div class="fc-fields">
+          <div class="fc-field full">
+            <label class="fc-label">Education Status</label>
+            <select class="fc-select" data-edit="education" data-uid="${esc(member.uid)}">
+              <option value="">-- Select Education --</option>
+              ${eduChoices
+                .map(
+                  (o) =>
+                    `<option value="${esc(o.value)}" ${
+                      isChoiceSelected(o, member.education, EDUCATION_OPTIONS) ? 'selected' : ''
+                    }>${esc(o.label)}</option>`
+                )
+                .join('')}
+            </select>
+          </div>
+          <div class="fc-field full">
+            <label class="fc-label">Profession</label>
+            <select class="fc-select" data-edit="profession" data-uid="${esc(member.uid)}">
+              <option value="">-- Select Profession --</option>
+              ${profChoices
+                .map(
+                  (o) =>
+                    `<option value="${esc(o.value)}" ${
+                      isChoiceSelected(o, member.profession, PROFESSION_FALLBACK_OPTIONS) ? 'selected' : ''
+                    }>${esc(o.label)}</option>`
+                )
+                .join('')}
+            </select>
+          </div>
+          <div class="fc-field">
+            <label class="fc-label">Currently Student?</label>
+            <div class="fc-radio-group">
+              <label class="fc-radio-pill ${member.isStudent === 'yes' ? 'active' : ''}">
+                <input type="radio" name="fc-rev-student-${esc(member.uid)}" value="yes" data-edit-radio="isStudent" data-uid="${esc(member.uid)}" ${
+                  member.isStudent === 'yes' ? 'checked' : ''
+                } />
+                <span>Yes</span>
+              </label>
+              <label class="fc-radio-pill ${member.isStudent !== 'yes' ? 'active' : ''}">
+                <input type="radio" name="fc-rev-student-${esc(member.uid)}" value="no" data-edit-radio="isStudent" data-uid="${esc(member.uid)}" ${
+                  member.isStudent !== 'yes' ? 'checked' : ''
+                } />
+                <span>No</span>
+              </label>
+            </div>
+          </div>
+          <div class="fc-field">
+            <label class="fc-label">Marital Status</label>
+            <select class="fc-select" data-edit="maritalStatus" data-uid="${esc(member.uid)}">
+              <option value="married" ${maritalVal === 'married' ? 'selected' : ''}>Married (বিবাহিত)</option>
+              <option value="unmarried" ${maritalVal === 'unmarried' ? 'selected' : ''}>Unmarried (অবিবাহিত)</option>
+            </select>
+          </div>
           <div class="fc-field">
             <label class="fc-label">Name (Bangla)</label>
             <input class="fc-input" data-edit="nameBn" data-uid="${esc(member.uid)}" value="${esc(member.nameBn)}" />
@@ -389,6 +603,8 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
   function renderReviewDrawer(detectedTab) {
     const stats = familyStore.getStats();
     const orderedTabs = [0, 1, 9, 2, 3, 4, 5, 6, 10];
+    const eduChoices = getEducationChoices();
+    const profChoices = getProfessionChoices();
 
     return `
       <div class="fc-drawer">
@@ -407,7 +623,7 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
           </div>
 
           <div class="fc-card-grid">
-            ${familyStore.members.map((m, idx) => renderReviewMemberCard(m, idx)).join('')}
+            ${familyStore.members.map((m, idx) => renderReviewMemberCard(m, idx, eduChoices, profChoices)).join('')}
           </div>
 
           <div class="fc-card">
@@ -545,8 +761,11 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
             <button type="button" class="fc-icon-btn ${uiState.drawer === 'settings' ? 'active' : ''}" data-action="toggle-settings" title="API Key & Settings">
               ⚙
             </button>
-            <button type="button" class="fc-icon-btn" data-action="collapse" title="Hide Bar">
+            <button type="button" class="fc-icon-btn" data-action="collapse" title="Minimize Bar">
               ▲
+            </button>
+            <button type="button" class="fc-icon-btn fc-exit-btn" data-action="exit-app" title="Exit FC AutoFill">
+              ✕
             </button>
           </div>
         </div>
@@ -567,6 +786,7 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
         ${uiState.drawer === 'settings' ? renderSettingsDrawer() : ''}
 
         <input type="file" accept="image/*" id="fc-draft-file" class="fc-hidden" />
+        <input type="file" accept="image/*" capture="environment" id="fc-draft-camera" class="fc-hidden" />
       </div>
     `;
 
@@ -576,17 +796,20 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
 
   function bindEvents() {
     const draftFileInput = root.querySelector('#fc-draft-file');
-    if (draftFileInput) {
-      draftFileInput.addEventListener('change', (e) => {
-        const file = e.target.files?.[0];
-        e.target.value = '';
-        if (file && pendingPhotoPick) {
-          const { draftId, side } = pendingPhotoPick;
-          pendingPhotoPick = null;
-          handleDraftPhotoPicked(draftId, side, file);
-        }
-      });
-    }
+    const draftCameraInput = root.querySelector('#fc-draft-camera');
+
+    const onFileChange = (e) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (file && pendingPhotoPick) {
+        const { draftId, side } = pendingPhotoPick;
+        pendingPhotoPick = null;
+        handleDraftPhotoPicked(draftId, side, file);
+      }
+    };
+
+    if (draftFileInput) draftFileInput.addEventListener('change', onFileChange);
+    if (draftCameraInput) draftCameraInput.addEventListener('change', onFileChange);
 
     root.querySelectorAll('[data-action]').forEach((el) => {
       el.addEventListener('click', (e) => {
@@ -627,21 +850,37 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
         } else if (action === 'add-draft-member') {
           if (uiState.draft.length < MAX_TOTAL_MEMBERS) {
             uiState.draft.push(createDraftSlot(false));
+            saveDraftMeta(uiState.draft);
             render();
           }
         } else if (action === 'remove-draft') {
           const idx = uiState.draft.findIndex((d) => d.id === el.dataset.draftId);
           if (idx > 0) {
             uiState.draft.splice(idx, 1);
+            saveDraftMeta(uiState.draft);
             render();
           }
         } else if (action === 'clear-draft') {
           uiState.draft = [createDraftSlot(true)];
+          clearSavedDraft();
           render();
+        } else if (action === 'capture-draft-photo') {
+          if (uiState.submitting) return;
+          pendingPhotoPick = { draftId: el.dataset.draftId, side: el.dataset.side };
+          if (draftCameraInput) draftCameraInput.click();
         } else if (action === 'pick-draft-photo') {
           if (uiState.submitting) return;
           pendingPhotoPick = { draftId: el.dataset.draftId, side: el.dataset.side };
           if (draftFileInput) draftFileInput.click();
+        } else if (action === 'exit-app') {
+          try {
+            localStorage.setItem(STORAGE_KEYS.ACTIVE, '0');
+          } catch {
+            // ignore
+          }
+          if (typeof onExit === 'function') {
+            onExit();
+          }
         } else if (action === 'submit-family') {
           handleSubmitNewFamily();
         } else if (action === 'fill-current') {
@@ -666,7 +905,40 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
     root.querySelectorAll('[data-draft-relation]').forEach((sel) => {
       sel.addEventListener('change', (e) => {
         const slot = uiState.draft.find((d) => d.id === e.target.dataset.draftRelation);
-        if (slot) slot.relation = e.target.value;
+        if (slot) {
+          slot.relation = e.target.value;
+          slot.maritalStatus = getDefaultMaritalStatus(slot.relation);
+          saveDraftMeta(uiState.draft);
+        }
+      });
+    });
+
+    root.querySelectorAll('[data-draft-field]').forEach((sel) => {
+      sel.addEventListener('change', (e) => {
+        const slot = uiState.draft.find((d) => d.id === e.target.dataset.draftId);
+        if (slot) {
+          slot[e.target.dataset.draftField] = e.target.value;
+          saveDraftMeta(uiState.draft);
+        }
+      });
+    });
+
+    root.querySelectorAll('[data-draft-student]').forEach((radio) => {
+      radio.addEventListener('change', (e) => {
+        const slot = uiState.draft.find((d) => d.id === e.target.dataset.draftStudent);
+        if (slot) {
+          slot.isStudent = e.target.value === 'yes' ? 'yes' : 'no';
+          saveDraftMeta(uiState.draft);
+          render();
+        }
+      });
+    });
+
+    root.querySelectorAll('[data-edit-radio]').forEach((radio) => {
+      radio.addEventListener('change', (e) => {
+        const uid = e.target.dataset.uid;
+        const field = e.target.dataset.editRadio;
+        familyStore.updateMember(uid, { [field]: e.target.value });
       });
     });
 

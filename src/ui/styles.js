@@ -237,6 +237,18 @@ export const PANEL_CSS = `
   color: #1c3b68;
 }
 
+.fc-icon-btn.fc-exit-btn {
+  border-color: rgba(248, 113, 113, 0.45);
+  background: rgba(239, 68, 68, 0.18);
+  color: #fecaca;
+}
+
+.fc-icon-btn.fc-exit-btn:hover {
+  background: #dc2626;
+  border-color: #ef4444;
+  color: #ffffff;
+}
+
 .fc-step-dot {
   display: inline-flex;
   align-items: center;
@@ -358,7 +370,7 @@ export const PANEL_CSS = `
 /* Cards inside Drawer */
 .fc-card-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
   gap: 10px;
 }
 
@@ -370,6 +382,8 @@ export const PANEL_CSS = `
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
+  overflow: hidden;
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
 }
 
@@ -463,7 +477,7 @@ export const PANEL_CSS = `
 /* Two-Photo Upload Slots inside New Family Dropdown */
 .fc-photo-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 8px;
 }
 
@@ -478,8 +492,8 @@ export const PANEL_CSS = `
   justify-content: center;
   gap: 6px;
   text-align: center;
-  cursor: pointer;
-  min-height: 82px;
+  min-width: 0;
+  min-height: 92px;
   position: relative;
   transition: border-color 0.15s ease, background 0.15s ease;
 }
@@ -493,6 +507,89 @@ export const PANEL_CSS = `
   border-style: solid;
   border-color: #10b981;
   background: #f0fdf4;
+}
+
+.fc-photo-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+}
+
+.fc-photo-btn {
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #1e293b;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.fc-photo-btn:hover:not(:disabled) {
+  border-color: #1c3b68;
+  background: #f1f5f9;
+}
+
+.fc-photo-btn-cam {
+  background: #1c3b68;
+  border-color: #1c3b68;
+  color: #ffffff;
+}
+
+.fc-photo-btn-cam:hover:not(:disabled) {
+  background: #142b4d;
+  border-color: #142b4d;
+}
+
+.fc-photo-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* Student Yes/No Radio Row */
+.fc-radio-group {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.fc-radio-pill {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  user-select: none;
+  transition: all 0.12s ease;
+}
+
+.fc-radio-pill input[type="radio"] {
+  margin: 0;
+  accent-color: #1c3b68;
+}
+
+.fc-radio-pill.active {
+  border-color: #1c3b68;
+  background: #eff6ff;
+  color: #1c3b68;
 }
 
 .fc-photo-label {
