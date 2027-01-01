@@ -1,0 +1,14 @@
+{
+  "name": "fc-bhata-autofill",
+  "version": "1.0.0",
+  "description": "Lightweight tablet-ready bookmarklet auto-fill tool for Bangladesh Family Card / SPMS portal (fc.bhata.gov.bd)",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}

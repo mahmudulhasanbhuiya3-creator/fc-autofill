@@ -1,0 +1,173 @@
+/**
+ * Reactive family session & settings store backed by localStorage.
+ * Index 0 is always the Female Cardholder (Member 1 / Self).
+ * Indices 1+ are relatives (Member 2, 3, ...).
+ */
+
+import { DEFAULT_SETTINGS, STORAGE_KEYS } from '../schema/portalMap.js';
+import { calculateAge, normalizeDob } from '../services/addressParser.js';
+
+function createEmptyMember(isSelf = false) {
+  return {
+    uid: `m_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    isSelf,
+    docType: 'NID', // 'NID' | 'BRN'
+    nameBn: '',
+    nameEn: '',
+    idNumber: '',
+    dob: '', // DD/MM/YYYY
+    dobIso: '', // YYYY-MM-DD
+    gender: isSelf ? 'Female' : 'Male',
+    fatherNameBn: '',
+    fatherNameEn: '',
+    motherNameBn: '',
+    motherNameEn: '',
+    permanentAddressRaw: '',
+    permanentAddress: '',
+    postCode: '',
+    scanned: false,
+  };
+}
+
+function safeReadStorage(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function safeWriteStorage(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore quota/private-mode storage errors
+  }
+}
+
+class FamilyStore {
+  constructor() {
+    this.listeners = new Set();
+    this.settings = {
+      ...DEFAULT_SETTINGS,
+      ...safeReadStorage(STORAGE_KEYS.SETTINGS, {}),
+    };
+    const savedSession = safeReadStorage(STORAGE_KEYS.SESSION, null);
+    this.members =
+      Array.isArray(savedSession?.members) && savedSession.members.length > 0
+        ? savedSession.members
+        : [createEmptyMember(true)];
+    // Ensure index 0 is always cardholder
+    this.members[0].isSelf = true;
+    this.members[0].gender = 'Female';
+
+    // Ephemeral in-memory image thumbnails/base64 per member uid (not saved to localStorage)
+    this.imageCache = new Map();
+  }
+
+  subscribe(fn) {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  notify() {
+    safeWriteStorage(STORAGE_KEYS.SETTINGS, this.settings);
+    safeWriteStorage(STORAGE_KEYS.SESSION, { members: this.members });
+    for (const fn of this.listeners) {
+      try {
+        fn(this);
+      } catch (err) {
+        console.error('[FC-AutoFill] Store listener error:', err);
+      }
+    }
+  }
+
+  updateSettings(patch) {
+    this.settings = { ...this.settings, ...patch };
+    this.notify();
+  }
+
+  getCardholder() {
+    return this.members[0];
+  }
+
+  addMember() {
+    const m = createEmptyMember(false);
+    this.members.push(m);
+    this.notify();
+    return m;
+  }
+
+  removeMember(uid) {
+    const idx = this.members.findIndex((m) => m.uid === uid);
+    if (idx <= 0) return; // Never remove Member 1 (Cardholder)
+    this.members.splice(idx, 1);
+    this.imageCache.delete(uid);
+    this.notify();
+  }
+
+  updateMember(uid, patch) {
+    const member = this.members.find((m) => m.uid === uid);
+    if (!member) return;
+    Object.assign(member, patch);
+    if (patch.dob !== undefined) {
+      const norm = normalizeDob(patch.dob);
+      member.dob = norm.ddmmyyyy;
+      member.dobIso = norm.yyyymmdd;
+    }
+    if (member.isSelf) {
+      member.gender = 'Female';
+    }
+    this.notify();
+  }
+
+  setMemberImage(uid, side, imgObj) {
+    const entry = this.imageCache.get(uid) || { front: null, back: null };
+    entry[side] = imgObj;
+    this.imageCache.set(uid, entry);
+    this.notify();
+  }
+
+  getMemberImages(uid) {
+    return this.imageCache.get(uid) || { front: null, back: null };
+  }
+
+  resetFamily() {
+    this.members = [createEmptyMember(true)];
+    this.imageCache.clear();
+    this.notify();
+  }
+
+  /**
+   * Compute household stats used by Step 5 (Family Details) & Step 7 (Eligibility):
+   * - totalCount: total members in current family session
+   * - maleCount: members with gender === 'Male'
+   * - femaleCount: members with gender === 'Female'
+   * - childrenCount: members with age < 18 (calculated from DOB)
+   */
+  getStats() {
+    let maleCount = 0;
+    let femaleCount = 0;
+    let childrenCount = 0;
+
+    for (const m of this.members) {
+      if (m.gender === 'Male') maleCount += 1;
+      else femaleCount += 1;
+
+      const age = calculateAge(m.dob);
+      if (age !== null && age < 18) {
+        childrenCount += 1;
+      }
+    }
+
+    return {
+      totalCount: this.members.length,
+      maleCount,
+      femaleCount,
+      childrenCount,
+    };
+  }
+}
+
+export const familyStore = new FamilyStore();
