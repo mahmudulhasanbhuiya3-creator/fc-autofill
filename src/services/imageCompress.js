@@ -1,9 +1,10 @@
 /**
  * Client-side image resizer & JPEG compressor for Android tablet camera photos.
- * Keeps Bengali NID text sharp (max 1400px) while reducing 5MB+ photos to ~180KB.
+ * Keeps Bengali NID/BRN text sharp (max 1024px) while reducing 5MB+ photos to ~70-110KB
+ * so multi-member uploads finish quickly even on mobile data.
  */
 
-export function compressImageFile(file, { maxDim = 1400, quality = 0.82 } = {}) {
+export function compressImageFile(file, { maxDim = 1024, quality = 0.72 } = {}) {
   return new Promise((resolve, reject) => {
     if (!file) return reject(new Error('No image file selected.'));
 

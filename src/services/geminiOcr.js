@@ -199,12 +199,13 @@ function parseJsonResponse(rawText) {
   }
 }
 
-const REQUEST_TIMEOUT_MS = 25000;
+const REQUEST_TIMEOUT_MS = 60000;
+const MAX_MEMBERS_PER_BATCH = 3;
 
 /**
  * Call Gemini generateContent using the automatic Free-Tier fallback model chain.
- * - Sets verified minimal/low thinkingLevel so OCR responds in seconds (not 60s+ high thinking)
- * - Enforces a 25s AbortController timeout per model so it never hangs forever
+ * - Sets verified minimal/low thinkingLevel so OCR responds in seconds
+ * - Enforces a 60s AbortController timeout per model so slower tablet uploads never abort early
  * - Stops immediately on auth/key errors (400/403); falls back on timeout, 429, 404, 500/503
  */
 async function callGeminiWithFallback({ apiKey, parts, responseSchema, onProgress }) {
@@ -250,7 +251,7 @@ async function callGeminiWithFallback({ apiKey, parts, responseSchema, onProgres
     } catch (err) {
       if (timer) clearTimeout(timer);
       const isTimeout = err?.name === 'AbortError';
-      errors.push(`${model}: ${isTimeout ? 'timed out (25s)' : `network error (${err.message || err})`}`);
+      errors.push(`${model}: ${isTimeout ? 'timed out (60s)' : `network error (${err.message || err})`}`);
       continue;
     } finally {
       if (timer) clearTimeout(timer);
@@ -299,8 +300,9 @@ async function callGeminiWithFallback({ apiKey, parts, responseSchema, onProgres
 }
 
 /**
- * Submit-All OCR: Sends Cardholder + all added family members' photos in ONE single Gemini call,
- * tagged with each member's exact index & relation, using the automatic Free-Tier fallback chain.
+ * Submit-All OCR: Sends Cardholder + all added family members' photos to Gemini,
+ * automatically chunking large families (4+ members) into fast batches of up to 3 members
+ * so tablet uploads never time out.
  */
 export async function scanSubmittedFamilyWithGemini({ apiKey, entries = [], onProgress }) {
   const validEntries = entries
@@ -321,54 +323,77 @@ export async function scanSubmittedFamilyWithGemini({ apiKey, entries = [], onPr
     throw new Error('Please upload at least 1 photo before clicking Submit.');
   }
 
-  const parts = [{ text: buildSubmittedFamilyPrompt(validEntries) }];
-  for (const entry of validEntries) {
-    parts.push({
-      text: entry.isCardholder
-        ? `--- START MEMBER index=${entry.index} (CARDHOLDER, FEMALE) ---`
-        : `--- START MEMBER index=${entry.index} (RELATION: ${entry.relationLabel || 'Relative'}) ---`,
-    });
-    for (const img of entry.images) {
+  // Split into fast chunks of MAX_MEMBERS_PER_BATCH (3) so multi-member scans finish in seconds
+  const chunks = [];
+  for (let i = 0; i < validEntries.length; i += MAX_MEMBERS_PER_BATCH) {
+    chunks.push(validEntries.slice(i, i + MAX_MEMBERS_PER_BATCH));
+  }
+
+  const members = [];
+  let lastModelUsed = '';
+
+  for (let c = 0; c < chunks.length; c++) {
+    const chunk = chunks[c];
+    const startNum = c * MAX_MEMBERS_PER_BATCH + 1;
+    const endNum = startNum + chunk.length - 1;
+    const batchPrefix =
+      chunks.length > 1
+        ? `Batch ${c + 1}/${chunks.length} (members ${startNum}–${endNum} of ${validEntries.length}): `
+        : '';
+
+    const parts = [{ text: buildSubmittedFamilyPrompt(chunk) }];
+    for (const entry of chunk) {
       parts.push({
-        inlineData: {
-          mimeType: img.mimeType || 'image/jpeg',
-          data: img.base64,
-        },
+        text: entry.isCardholder
+          ? `--- START MEMBER index=${entry.index} (CARDHOLDER, FEMALE) ---`
+          : `--- START MEMBER index=${entry.index} (RELATION: ${entry.relationLabel || 'Relative'}) ---`,
+      });
+      for (const img of entry.images) {
+        parts.push({
+          inlineData: {
+            mimeType: img.mimeType || 'image/jpeg',
+            data: img.base64,
+          },
+        });
+      }
+    }
+
+    const { parsed, modelUsed } = await callGeminiWithFallback({
+      apiKey,
+      parts,
+      responseSchema: SUBMITTED_FAMILY_SCHEMA,
+      onProgress: (msg) => {
+        if (typeof onProgress === 'function') onProgress(`${batchPrefix}${msg}`);
+      },
+    });
+    lastModelUsed = modelUsed;
+
+    const returnedList = Array.isArray(parsed?.members) ? parsed.members : [];
+    const byIndex = new Map();
+    returnedList.forEach((item, pos) => {
+      const idx = Number.isInteger(item?.memberIndex) ? item.memberIndex : chunk[pos]?.index;
+      if (idx !== undefined) byIndex.set(idx, item);
+    });
+
+    for (let pos = 0; pos < chunk.length; pos++) {
+      const entry = chunk[pos];
+      const raw = byIndex.get(entry.index) || returnedList[pos] || {};
+      const norm = normalizeMemberResult(raw, entry.isCardholder);
+      members.push({
+        ...norm,
+        relation: entry.relation,
+        education: entry.education,
+        profession: entry.profession,
+        isStudent: entry.isStudent,
+        maritalStatus: entry.maritalStatus,
       });
     }
   }
 
-  const { parsed, modelUsed } = await callGeminiWithFallback({
-    apiKey,
-    parts,
-    responseSchema: SUBMITTED_FAMILY_SCHEMA,
-    onProgress,
-  });
-
-  const returnedList = Array.isArray(parsed?.members) ? parsed.members : [];
-  const byIndex = new Map();
-  returnedList.forEach((item, pos) => {
-    const idx = Number.isInteger(item?.memberIndex) ? item.memberIndex : pos;
-    byIndex.set(idx, item);
-  });
-
-  const members = validEntries.map((entry, pos) => {
-    const raw = byIndex.get(entry.index) || returnedList[pos] || {};
-    const norm = normalizeMemberResult(raw, entry.isCardholder);
-    return {
-      ...norm,
-      relation: entry.relation,
-      education: entry.education,
-      profession: entry.profession,
-      isStudent: entry.isStudent,
-      maritalStatus: entry.maritalStatus,
-    };
-  });
-
   const cardholder = members[0];
   return {
     members,
-    modelUsed,
+    modelUsed: lastModelUsed,
     missingCardholderBack: Boolean(cardholder && !cardholder.permanentAddress && !cardholder.postCode),
   };
 }

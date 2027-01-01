@@ -481,6 +481,14 @@ export const PANEL_CSS = `
   gap: 8px;
 }
 
+.fc-photo-grid.single {
+  grid-template-columns: 1fr;
+}
+
+.fc-photo-grid.single .fc-photo-actions {
+  flex-direction: row;
+}
+
 .fc-photo-slot {
   border: 1.5px dashed #cbd5e1;
   border-radius: 10px;

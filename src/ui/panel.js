@@ -233,8 +233,8 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab, onExit } = {}) {
         setStatus('warn', `Please select a Relation for Member ${i + 1}.`);
         return;
       }
-      if (!m.front && !m.back) {
-        setStatus('warn', `Please upload at least 1 photo for Member ${i + 1} (or remove them).`);
+      if (!m.front) {
+        setStatus('warn', `Please capture or upload a photo for Member ${i + 1} (or remove them).`);
         return;
       }
     }
@@ -251,7 +251,7 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab, onExit } = {}) {
         profession: slot.profession || (idx === 0 ? 'homemaker' : ''),
         isStudent: slot.isStudent === 'yes' ? 'yes' : 'no',
         maritalStatus: slot.maritalStatus || getDefaultMaritalStatus(relation),
-        images: [slot.front, slot.back].filter(Boolean),
+        images: idx === 0 ? [slot.front, slot.back].filter(Boolean) : [slot.front].filter(Boolean),
       };
     });
 
@@ -402,9 +402,9 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab, onExit } = {}) {
           </div>
         </div>
 
-        <div class="fc-photo-grid">
-          ${renderPhotoSlot('front', slot.front, isCard ? 'NID Front' : 'Photo 1 (Front / BRN)')}
-          ${renderPhotoSlot('back', slot.back, isCard ? 'NID Back (Opt.)' : 'Photo 2 (Back / Opt.)')}
+        <div class="fc-photo-grid ${isCard ? '' : 'single'}">
+          ${renderPhotoSlot('front', slot.front, isCard ? 'NID Front' : 'NID Front / Birth Cert')}
+          ${isCard ? renderPhotoSlot('back', slot.back, 'NID Back (Opt.)') : ''}
         </div>
       </div>
     `;
