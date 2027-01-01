@@ -153,6 +153,7 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab } = {}) {
       const { members, modelUsed, missingCardholderBack } = await scanSubmittedFamilyWithGemini({
         apiKey: familyStore.settings.geminiApiKey,
         entries,
+        onProgress: (msg) => setStatus('info', msg),
       });
 
       familyStore.applySubmittedFamily(members);

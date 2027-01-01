@@ -20,14 +20,16 @@ export const DEFAULT_SETTINGS = {
 };
 
 /**
- * Verified Free-Tier multimodal models (from ai.google.dev/gemini-api/docs/models & pricing).
- * Tried automatically in priority order if a model hits rate limits (429) or is unavailable.
+ * Verified Free-Tier multimodal models (from ai.google.dev/gemini-api/docs/models, pricing, thinking).
+ * Ordered fastest document-parsing model first, with exact supported thinkingLevel per model.
  */
-export const GEMINI_FALLBACK_MODELS = [
-  'gemini-helium',
-  'gemini-3.8-flash',
-  'gemini-3.5-flash-lite',
+export const GEMINI_FALLBACK_CONFIGS = [
+  { id: 'gemini-3.5-flash-lite', thinkingLevel: 'MINIMAL' },
+  { id: 'gemini-helium', thinkingLevel: 'MINIMAL' },
+  { id: 'gemini-3.8-flash', thinkingLevel: 'LOW' },
 ];
+
+export const GEMINI_FALLBACK_MODELS = GEMINI_FALLBACK_CONFIGS.map((m) => m.id);
 
 export const GEMINI_MODELS = GEMINI_FALLBACK_MODELS.map((id) => ({ id, label: id }));
 

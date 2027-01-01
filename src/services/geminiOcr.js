@@ -10,7 +10,7 @@
  * - scanOtherMembersWithGemini: 1+ photos of all other family members in ONE batch call
  */
 
-import { GEMINI_FALLBACK_MODELS } from '../schema/portalMap.js';
+import { GEMINI_FALLBACK_CONFIGS, GEMINI_FALLBACK_MODELS } from '../schema/portalMap.js';
 import {
   cleanIdDigits,
   cleanPermanentAddress,
@@ -199,12 +199,15 @@ function parseJsonResponse(rawText) {
   }
 }
 
+const REQUEST_TIMEOUT_MS = 25000;
+
 /**
  * Call Gemini generateContent using the automatic Free-Tier fallback model chain.
- * Stops immediately on auth/key errors (400/403); automatically falls back on
- * rate limits (429), overload (500/503), or unavailable models (404).
+ * - Sets verified minimal/low thinkingLevel so OCR responds in seconds (not 60s+ high thinking)
+ * - Enforces a 25s AbortController timeout per model so it never hangs forever
+ * - Stops immediately on auth/key errors (400/403); falls back on timeout, 429, 404, 500/503
  */
-async function callGeminiWithFallback({ apiKey, parts, responseSchema }) {
+async function callGeminiWithFallback({ apiKey, parts, responseSchema, onProgress }) {
   const key = (apiKey || '').trim();
   if (!key) {
     throw new Error('Gemini API key is missing. Tap Settings (⚙) and paste your free API key.');
@@ -212,27 +215,45 @@ async function callGeminiWithFallback({ apiKey, parts, responseSchema }) {
 
   const errors = [];
 
-  for (const model of GEMINI_FALLBACK_MODELS) {
+  for (let i = 0; i < GEMINI_FALLBACK_CONFIGS.length; i++) {
+    const { id: model, thinkingLevel } = GEMINI_FALLBACK_CONFIGS[i];
+    if (typeof onProgress === 'function') {
+      onProgress(
+        i === 0
+          ? `Scanning with ${model}...`
+          : `Fallback ${i + 1}/${GEMINI_FALLBACK_CONFIGS.length}: trying ${model}...`
+      );
+    }
+
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
       model
     )}:generateContent?key=${encodeURIComponent(key)}`;
+
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS) : null;
 
     let res;
     try {
       res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller ? controller.signal : undefined,
         body: JSON.stringify({
           contents: [{ role: 'user', parts }],
           generationConfig: {
             responseMimeType: 'application/json',
             responseSchema,
+            thinkingConfig: { thinkingLevel },
           },
         }),
       });
     } catch (err) {
-      errors.push(`${model}: network error (${err.message || err})`);
+      if (timer) clearTimeout(timer);
+      const isTimeout = err?.name === 'AbortError';
+      errors.push(`${model}: ${isTimeout ? 'timed out (25s)' : `network error (${err.message || err})`}`);
       continue;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
 
     if (!res.ok) {
@@ -273,7 +294,7 @@ async function callGeminiWithFallback({ apiKey, parts, responseSchema }) {
   }
 
   throw new Error(
-    `All Gemini models failed (${GEMINI_FALLBACK_MODELS.join(' -> ')}). Wait 15–30s and retry. Details: ${errors.join(' | ')}`
+    `All Gemini models failed (${GEMINI_FALLBACK_MODELS.join(' -> ')}). Details: ${errors.join(' | ')}`
   );
 }
 
@@ -281,7 +302,7 @@ async function callGeminiWithFallback({ apiKey, parts, responseSchema }) {
  * Submit-All OCR: Sends Cardholder + all added family members' photos in ONE single Gemini call,
  * tagged with each member's exact index & relation, using the automatic Free-Tier fallback chain.
  */
-export async function scanSubmittedFamilyWithGemini({ apiKey, entries = [] }) {
+export async function scanSubmittedFamilyWithGemini({ apiKey, entries = [], onProgress }) {
   const validEntries = entries
     .map((entry, idx) => ({
       index: idx,
@@ -317,6 +338,7 @@ export async function scanSubmittedFamilyWithGemini({ apiKey, entries = [] }) {
     apiKey,
     parts,
     responseSchema: SUBMITTED_FAMILY_SCHEMA,
+    onProgress,
   });
 
   const returnedList = Array.isArray(parsed?.members) ? parsed.members : [];
