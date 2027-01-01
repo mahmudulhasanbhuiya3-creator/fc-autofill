@@ -29,6 +29,7 @@ import { compressImageFile } from '../services/imageCompress.js';
 import { scanSubmittedFamilyWithGemini, testGeminiApiKey } from '../services/geminiOcr.js';
 import { calculateAge } from '../services/addressParser.js';
 import { familyStore } from '../state/familyStore.js';
+import { openCropModal } from './cropModal.js';
 import { PANEL_CSS } from './styles.js';
 
 function esc(str) {
@@ -209,11 +210,18 @@ export function mountOverlay({ onFillStep, getCurrentPortalTab, onExit } = {}) {
     const slot = uiState.draft.find((d) => d.id === draftId);
     if (!slot) return;
     try {
-      const compressed = await compressImageFile(file);
-      slot[side] = compressed;
+      const cropped = await openCropModal(shadow, file);
+      if (!cropped) return; // user cancelled crop
+      slot[side] = cropped;
       render();
-    } catch (err) {
-      setStatus('error', err.message || 'Could not process image.');
+    } catch {
+      try {
+        const compressed = await compressImageFile(file);
+        slot[side] = compressed;
+        render();
+      } catch (err) {
+        setStatus('error', err.message || 'Could not process image.');
+      }
     }
   }
 
